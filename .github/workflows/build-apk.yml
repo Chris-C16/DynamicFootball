@@ -26,9 +26,12 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: false
+          cache-read-only: false
 
       - name: Run unit tests and assemble APKs
-        run: ./gradlew testDebugUnitTest assembleDebug assembleRelease --stacktrace
+        run: ./gradlew testDebugUnitTest assembleDebug assembleRelease --no-daemon
 
       - name: Verify APK outputs exist
         run: |
