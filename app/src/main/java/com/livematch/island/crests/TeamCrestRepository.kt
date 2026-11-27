@@ -27,7 +27,6 @@ object TeamCrestRepository {
     private const val READ_TIMEOUT_MS = 6000
 
     private val ramCache = ConcurrentHashMap<String, CachedTeamCrest>()
-    private val inFlight = ConcurrentHashMap<String, Any>()
 
     fun getCachedInstant(teamName: String): CachedTeamCrest? {
         val slug = TeamAliasRegistry.canonicalMatchSlug(teamName)
@@ -47,16 +46,24 @@ object TeamCrestRepository {
         )
     }
 
-    suspend fun getOrFetchCrest(context: Context, teamName: String): CachedTeamCrest {
+    suspend fun getOrFetchCrest(
+        context: Context,
+        teamName: String,
+        preferredLogoUrl: String? = null
+    ): CachedTeamCrest {
         val cleanName = teamName.trim().ifBlank { "Team" }
         val slug = TeamAliasRegistry.canonicalMatchSlug(cleanName)
         ramCache[slug]?.let { cached ->
-            if (!cached.bitmap.isRecycled) return cached
+            if (!cached.bitmap.isRecycled && (!cached.isFallbackShield || preferredLogoUrl.isNullOrBlank())) {
+                return cached
+            }
         }
 
         return withContext(Dispatchers.IO) {
             ramCache[slug]?.let { cached ->
-                if (!cached.bitmap.isRecycled) return@withContext cached
+                if (!cached.bitmap.isRecycled && (!cached.isFallbackShield || preferredLogoUrl.isNullOrBlank())) {
+                    return@withContext cached
+                }
             }
 
             val cacheDir = File(context.applicationContext.filesDir, DISK_CACHE_DIR)
@@ -65,7 +72,6 @@ object TeamCrestRepository {
             val pngFile = File(cacheDir, "$slug.png")
             val colorFile = File(cacheDir, "$slug.color")
 
-            // 1. Persistent disk cache check (never re-downloads existing crest)
             if (pngFile.exists() && pngFile.length() > 100L) {
                 try {
                     val decoded = BitmapFactory.decodeFile(pngFile.absolutePath)
@@ -106,9 +112,9 @@ object TeamCrestRepository {
                 }
             }
 
-            // 2. Network lookup (TheSportsDB -> ESPN Soccer Teams fallback)
             val resolvedAlias = TeamAliasRegistry.resolveSearchAlias(cleanName)
-            val downloadedBitmap = fetchCrestFromNetwork(resolvedAlias)
+            val downloadedBitmap = preferredLogoUrl?.takeIf { it.startsWith("http") }?.let { httpGetBitmap(it) }
+                ?: fetchCrestFromNetwork(resolvedAlias)
                 ?: if (!resolvedAlias.equals(cleanName, ignoreCase = true)) {
                     fetchCrestFromNetwork(cleanName)
                 } else {
@@ -141,7 +147,6 @@ object TeamCrestRepository {
                 return@withContext entry
             }
 
-            // 3. Deterministic glass shield fallback
             val (shield, shieldColor) = ShieldCrestGenerator.generateShield(cleanName)
             val entry = CachedTeamCrest(
                 teamName = cleanName,

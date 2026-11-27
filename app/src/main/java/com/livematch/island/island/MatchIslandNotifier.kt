@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.drawable.Icon
 import android.os.Bundle
 import android.view.View
@@ -15,9 +16,12 @@ import androidx.core.app.NotificationCompat
 import com.livematch.island.AppPreferences
 import com.livematch.island.MainActivity
 import com.livematch.island.R
+import com.livematch.island.crests.CrestBitmapProcessor
 import com.livematch.island.crests.TeamCrestRepository
 import com.livematch.island.engine.MatchClock
+import com.livematch.island.model.EventSide
 import com.livematch.island.model.LiveMatch
+import com.livematch.island.model.MatchEventType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -71,6 +75,16 @@ class MatchIslandNotifier(context: Context) {
         val homeCrest = TeamCrestRepository.getOrFetchCrest(appContext, match.homeTeam)
         val awayCrest = TeamCrestRepository.getOrFetchCrest(appContext, match.awayTeam)
 
+        val home96 = CrestBitmapProcessor.scaleForIslandIcon(homeCrest.bitmap)
+        val away96 = CrestBitmapProcessor.scaleForIslandIcon(awayCrest.bitmap)
+        val isGoalHighlight = match.isGoalHighlightActive(nowMs)
+        val smallCombined96 = CrestBitmapProcessor.buildDualSmallIslandBitmap(
+            homeBitmap = home96,
+            awayBitmap = away96,
+            goalSide = if (isGoalHighlight) match.goalHighlightSide else null,
+            highlightHex = if (match.goalHighlightSide == EventSide.AWAY) match.awayColorHex else match.homeColorHex
+        )
+
         val rightFallback = AppPreferences.rightSideNoCrestFallback.value
         val payload = MatchIslandPayloadBuilder.buildPayload(
             match = match,
@@ -84,11 +98,11 @@ class MatchIslandNotifier(context: Context) {
 
         val notification = assembleNotification(
             match = match,
-            homeCrestBitmap = homeCrest.bitmap,
-            awayCrestBitmap = awayCrest.bitmap,
+            homeCrest96 = home96,
+            awayCrest96 = away96,
+            smallCombined96 = smallCombined96,
             payload = payload,
             totalMatchCount = totalMatchCount,
-            enableFloat = enableFloat,
             nowMs = nowMs
         )
 
@@ -146,15 +160,16 @@ class MatchIslandNotifier(context: Context) {
 
     private fun assembleNotification(
         match: LiveMatch,
-        homeCrestBitmap: Bitmap,
-        awayCrestBitmap: Bitmap,
+        homeCrest96: Bitmap,
+        awayCrest96: Bitmap,
+        smallCombined96: Bitmap,
         payload: IslandPayloadResult,
         totalMatchCount: Int,
-        enableFloat: Boolean,
         nowMs: Long
     ): Notification {
         ensureChannel()
         val clock = MatchClock.computeDisplay(match, nowMs)
+        val isGoalHighlight = match.isGoalHighlightActive(nowMs)
 
         val openAppIntent = Intent(appContext, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -187,21 +202,99 @@ class MatchIslandNotifier(context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val latestEvent = match.latestEvent()
+        val eventType = latestEvent?.type ?: MatchEventType.SCORE_UPDATE
+        val eventFrames = IslandEventIcons.getEventFrames6(eventType, isGoalHighlight)
+        val liveDotFrames = IslandEventIcons.getLiveDotFrames()
+        val compHeader = match.competitionHeaderText()
+
         val rv = RemoteViews(appContext.packageName, R.layout.island_match_expanded).apply {
-            setImageViewBitmap(R.id.iv_home_crest, homeCrestBitmap)
-            setImageViewBitmap(R.id.iv_away_crest, awayCrestBitmap)
+            // Competition Header
+            if (compHeader.isNotBlank()) {
+                setViewVisibility(R.id.ll_competition_header, View.VISIBLE)
+                setImageViewBitmap(
+                    R.id.iv_competition_icon,
+                    IslandEventIcons.getCompetitionIcon(match.competitionAccentHex)
+                )
+                setTextViewText(R.id.tv_competition_header, compHeader)
+                val compTextColor = runCatching { Color.parseColor(match.competitionAccentHex) }
+                    .getOrDefault(Color.parseColor("#FFE2E8F0"))
+                setTextColor(R.id.tv_competition_header, compTextColor)
+            } else {
+                setViewVisibility(R.id.ll_competition_header, View.GONE)
+            }
+
+            // Goal Alert Banner (only visible during 6s Goal Highlight)
+            if (isGoalHighlight) {
+                setViewVisibility(R.id.ll_goal_banner, View.VISIBLE)
+                val goalBallFrames = IslandEventIcons.getGoalBallFrames()
+                setImageViewBitmap(R.id.iv_goal_ball_0, goalBallFrames[0])
+                setImageViewBitmap(R.id.iv_goal_ball_1, goalBallFrames[1])
+                setImageViewBitmap(R.id.iv_goal_ball_2, goalBallFrames[2])
+                setImageViewBitmap(R.id.iv_goal_ball_3, goalBallFrames[3])
+                val scorerText = latestEvent?.description?.takeIf { it.isNotBlank() } ?: "Rete!"
+                setTextViewText(R.id.tv_goal_banner, "GOL! ${clock.label} • $scorerText")
+            } else {
+                setViewVisibility(R.id.ll_goal_banner, View.GONE)
+            }
+
+            // Team Crests + Codes + Standings Rank
+            setImageViewBitmap(R.id.iv_home_crest, homeCrest96)
+            setImageViewBitmap(R.id.iv_away_crest, awayCrest96)
             setTextViewText(R.id.tv_home_code, match.homeCode)
             setTextViewText(R.id.tv_away_code, match.awayCode)
+
+            if (!match.isKnockout && match.homeRank != null) {
+                setViewVisibility(R.id.tv_home_rank, View.VISIBLE)
+                setTextViewText(R.id.tv_home_rank, "${match.homeRank}°")
+            } else {
+                setViewVisibility(R.id.tv_home_rank, View.GONE)
+            }
+
+            if (!match.isKnockout && match.awayRank != null) {
+                setViewVisibility(R.id.tv_away_rank, View.VISIBLE)
+                setTextViewText(R.id.tv_away_rank, "${match.awayRank}°")
+            } else {
+                setViewVisibility(R.id.tv_away_rank, View.GONE)
+            }
+
+            // Scoreboard + Highlight Color
             setTextViewText(R.id.tv_match_teams, "${match.homeTeam} - ${match.awayTeam}")
             setTextViewText(R.id.tv_score, "${match.homeScore} - ${match.awayScore}")
-            val badgeText = if (match.isGoalHighlightActive(nowMs)) {
-                "GOL! ${clock.label}"
+            val scoreColor = if (isGoalHighlight) {
+                runCatching { Color.parseColor(payload.highlightColorHex) }
+                    .getOrDefault(Color.parseColor("#FFFDE047"))
             } else {
-                clock.label
+                Color.WHITE
             }
-            setTextViewText(R.id.tv_minute_badge, badgeText)
+            setTextColor(R.id.tv_score, scoreColor)
+
+            // Live Pulsing Dot ViewFlipper + Minute Badge
+            if (clock.isTicking) {
+                setViewVisibility(R.id.vf_live_dot, View.VISIBLE)
+                setImageViewBitmap(R.id.iv_live_dot_0, liveDotFrames[0])
+                setImageViewBitmap(R.id.iv_live_dot_1, liveDotFrames[1])
+                setImageViewBitmap(R.id.iv_live_dot_2, liveDotFrames[2])
+                setImageViewBitmap(R.id.iv_live_dot_3, liveDotFrames[3])
+            } else {
+                setViewVisibility(R.id.vf_live_dot, View.GONE)
+            }
+            setTextViewText(
+                R.id.tv_minute_badge,
+                if (isGoalHighlight) "GOL! ${clock.label}" else clock.label
+            )
+
             setProgressBar(R.id.pb_match_progress, clock.maxProgress, clock.progress, false)
+
+            // Event Icon ViewFlipper (6 frames) + Clean Event Text
+            setImageViewBitmap(R.id.iv_event_frame_0, eventFrames[0])
+            setImageViewBitmap(R.id.iv_event_frame_1, eventFrames[1])
+            setImageViewBitmap(R.id.iv_event_frame_2, eventFrames[2])
+            setImageViewBitmap(R.id.iv_event_frame_3, eventFrames[3])
+            setImageViewBitmap(R.id.iv_event_frame_4, eventFrames[4])
+            setImageViewBitmap(R.id.iv_event_frame_5, eventFrames[5])
             setTextViewText(R.id.tv_last_event, match.latestEventSummary())
+
             setViewVisibility(
                 R.id.btn_switch_match,
                 if (totalMatchCount >= 2) View.VISIBLE else View.GONE
@@ -212,8 +305,9 @@ class MatchIslandNotifier(context: Context) {
         }
 
         val picsBundle = Bundle().apply {
-            putParcelable(MatchIslandPayloadBuilder.PIC_HOME_KEY, Icon.createWithBitmap(homeCrestBitmap))
-            putParcelable(MatchIslandPayloadBuilder.PIC_AWAY_KEY, Icon.createWithBitmap(awayCrestBitmap))
+            putParcelable(MatchIslandPayloadBuilder.PIC_HOME_KEY, Icon.createWithBitmap(homeCrest96))
+            putParcelable(MatchIslandPayloadBuilder.PIC_AWAY_KEY, Icon.createWithBitmap(awayCrest96))
+            putParcelable(MatchIslandPayloadBuilder.PIC_SMALL_KEY, Icon.createWithBitmap(smallCombined96))
         }
 
         val focusExtras = Bundle().apply {
@@ -223,6 +317,7 @@ class MatchIslandNotifier(context: Context) {
             putString("miui.focus.ticker", payload.ticker)
         }
 
+        val shouldFloat = payload.isFirstFloat
         val builder = NotificationCompat.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_football)
             .setContentTitle("${match.homeTeam} ${match.homeScore} - ${match.awayScore} ${match.awayTeam}")
@@ -231,11 +326,11 @@ class MatchIslandNotifier(context: Context) {
             .setCustomBigContentView(rv)
             .setContentIntent(openAppPending)
             .setOngoing(true)
-            .setOnlyAlertOnce(!enableFloat)
+            .setOnlyAlertOnce(!shouldFloat)
             .setSilent(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
-            .setPriority(if (enableFloat) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(if (shouldFloat) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
             .addExtras(focusExtras)
 
         return builder.build()

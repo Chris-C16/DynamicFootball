@@ -133,10 +133,23 @@ class MatchStateRepositoryTest {
     }
 
     @Test
-    fun `serializes and deserializes state snapshot cleanly`() {
+    fun `serializes and deserializes state snapshot including competition and ranks cleanly`() {
         val t0 = 6_000_000L
-        val u1 = DirettaNotificationParser.parseNotification("Roma 2 - 0 Lazio", "55' Gol! Pellegrini").first()
-        MatchStateRepository.ingestParsedUpdate(u1, nowMs = t0)
+        val u1 = DirettaNotificationParser.parseNotification(
+            title = "Roma 2 - 0 Lazio",
+            text = "55' Gol! Pellegrini",
+            subText = "Serie A • Giornata 14"
+        ).first()
+        val res = MatchStateRepository.ingestParsedUpdate(u1, nowMs = t0)
+        MatchStateRepository.updateMatchLeagueMetadata(
+            matchId = res.match.id,
+            competitionName = "Serie A",
+            matchdayOrRound = "Giornata 14",
+            competitionAccentHex = "#0EA5E9",
+            homeRank = 6,
+            awayRank = 5,
+            isKnockout = false
+        )
 
         val json = MatchStateRepository.serializeToJson(
             MatchStateRepository.getSnapshotMatches(),
@@ -149,5 +162,25 @@ class MatchStateRepositoryTest {
         assertEquals(2, restored.first().homeScore)
         assertEquals(MatchPeriod.SECOND_HALF, restored.first().period)
         assertEquals(EventSide.HOME, restored.first().timeline.first().side)
+        assertEquals("Serie A", restored.first().competitionName)
+        assertEquals("Giornata 14", restored.first().matchdayOrRound)
+        assertEquals(6, restored.first().homeRank)
+        assertEquals(5, restored.first().awayRank)
+    }
+
+    @Test
+    fun `prioritizes favorite team match automatically and advances simulator clock`() {
+        val t0 = 7_000_000L
+        val favSet = setOf("ac_milan")
+        val other = DirettaNotificationParser.parseNotification("Arsenal 1 - 0 Chelsea", "15' Gol!").first()
+        val favMatch = DirettaNotificationParser.parseNotification("Inter 0 - 1 Milan", "22' Gol! Leao").first()
+
+        MatchStateRepository.ingestParsedUpdate(other, nowMs = t0, favoriteTeamSlugs = favSet)
+        val favIngest = MatchStateRepository.ingestParsedUpdate(favMatch, nowMs = t0 + 2000L, favoriteTeamSlugs = favSet)
+
+        assertEquals(favIngest.match.id, MatchStateRepository.getActiveMatch()?.id)
+
+        val advanced = MatchStateRepository.advanceMatchClockForSimulation(favIngest.match.id, 5, nowMs = t0 + 3000L)
+        assertEquals(27, advanced?.anchorMinute)
     }
 }

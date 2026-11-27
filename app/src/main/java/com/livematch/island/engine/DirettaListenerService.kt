@@ -14,6 +14,7 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.livematch.island.AppPreferences
+import com.livematch.island.crests.LeagueStandingsRepository
 import com.livematch.island.crests.TeamCrestRepository
 import com.livematch.island.island.MatchIslandForegroundService
 import com.livematch.island.model.RawNotificationLogEntry
@@ -189,10 +190,14 @@ class DirettaListenerService : NotificationListenerService() {
             existingMatches = MatchStateRepository.getSnapshotMatches()
         )
 
-        val outcomeSummary = if (parsedUpdates.isEmpty()) {
-            "Ignorata (non riconosciuta come evento partita)"
-        } else {
-            parsedUpdates.joinToString(" | ") { u ->
+        val filteredUpdates = parsedUpdates.filter { u ->
+            AppPreferences.matchesFavoriteFilter(u.homeTeam, u.awayTeam)
+        }
+
+        val outcomeSummary = when {
+            parsedUpdates.isEmpty() -> "Ignorata (non riconosciuta come evento partita)"
+            filteredUpdates.isEmpty() -> "Filtrata (non presente in 'Le mie Squadre')"
+            else -> filteredUpdates.joinToString(" | ") { u ->
                 val minStr = u.minute?.let { m ->
                     if (u.addedMinute > 0) "$m+${u.addedMinute}'" else "$m'"
                 }.orEmpty()
@@ -211,14 +216,14 @@ class DirettaListenerService : NotificationListenerService() {
             )
         )
 
-        if (parsedUpdates.isEmpty()) return
+        if (filteredUpdates.isEmpty()) return
 
         val highlightDurationMs = AppPreferences.goalHighlightSeconds.value * 1000L
         var anyChanged = false
         var anyCritical = false
         var anyGoalHighlight = false
 
-        for (update in parsedUpdates) {
+        for (update in filteredUpdates) {
             val result = MatchStateRepository.ingestParsedUpdate(
                 parsed = update,
                 nowMs = nowMs,
@@ -229,13 +234,48 @@ class DirettaListenerService : NotificationListenerService() {
             if (result.goalHighlightTriggered) anyGoalHighlight = true
 
             scope.launch {
-                val homeCrest = TeamCrestRepository.getOrFetchCrest(applicationContext, update.homeTeam)
-                val awayCrest = TeamCrestRepository.getOrFetchCrest(applicationContext, update.awayTeam)
+                val enrichment = LeagueStandingsRepository.enrichMatchFromEspn(
+                    context = applicationContext,
+                    homeTeam = update.homeTeam,
+                    awayTeam = update.awayTeam,
+                    preferredCompetition = result.match.competitionName
+                )
+                val homeCrest = TeamCrestRepository.getOrFetchCrest(
+                    context = applicationContext,
+                    teamName = update.homeTeam,
+                    preferredLogoUrl = enrichment?.homeLogoUrl
+                )
+                val awayCrest = TeamCrestRepository.getOrFetchCrest(
+                    context = applicationContext,
+                    teamName = update.awayTeam,
+                    preferredLogoUrl = enrichment?.awayLogoUrl
+                )
                 MatchStateRepository.updateTeamCrestColors(
                     matchId = result.match.id,
                     homeColorHex = homeCrest.dominantColorHex,
                     awayColorHex = awayCrest.dominantColorHex
                 )
+
+                var enrichedMeta = false
+                if (enrichment != null) {
+                    enrichedMeta = MatchStateRepository.updateMatchLeagueMetadata(
+                        matchId = result.match.id,
+                        competitionName = enrichment.competitionName,
+                        matchdayOrRound = enrichment.matchdayOrRound,
+                        competitionAccentHex = enrichment.competitionAccentHex,
+                        homeRank = enrichment.homeRank,
+                        awayRank = enrichment.awayRank,
+                        isKnockout = enrichment.isKnockout
+                    )
+                }
+                if (enrichedMeta) {
+                    MatchIslandForegroundService.syncNow(
+                        context = applicationContext,
+                        forceFloat = false,
+                        isCriticalEvent = false,
+                        forceNotify = false
+                    )
+                }
             }
         }
 
@@ -244,7 +284,7 @@ class DirettaListenerService : NotificationListenerService() {
                 context = applicationContext,
                 forceFloat = anyGoalHighlight,
                 isCriticalEvent = anyCritical,
-                forceNotify = anyCritical
+                forceNotify = anyGoalHighlight || anyCritical
             )
         }
 

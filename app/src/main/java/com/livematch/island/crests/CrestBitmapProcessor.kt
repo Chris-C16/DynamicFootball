@@ -3,31 +3,103 @@ package com.livematch.island.crests
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Shader
+import com.livematch.island.model.EventSide
 import kotlin.math.abs
 
 object CrestBitmapProcessor {
 
     const val CREST_SIZE_PX = 112
+    const val ISLAND_ICON_SIZE_PX = 96
 
-    fun normalizeCrestBitmap(source: Bitmap): Bitmap {
-        val out = Bitmap.createBitmap(CREST_SIZE_PX, CREST_SIZE_PX, Bitmap.Config.ARGB_8888)
+    fun normalizeCrestBitmap(source: Bitmap, targetSizePx: Int = CREST_SIZE_PX): Bitmap {
+        val out = Bitmap.createBitmap(targetSizePx, targetSizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
         val srcW = source.width.coerceAtLeast(1)
         val srcH = source.height.coerceAtLeast(1)
-        val padding = 6f
-        val targetSize = CREST_SIZE_PX - padding * 2f
+        val padding = (targetSizePx * 0.05f).coerceAtLeast(3f)
+        val targetSize = targetSizePx - padding * 2f
         val scale = minOf(targetSize / srcW.toFloat(), targetSize / srcH.toFloat())
         val drawW = srcW * scale
         val drawH = srcH * scale
-        val left = ((CREST_SIZE_PX - drawW) / 2f).toInt()
-        val top = ((CREST_SIZE_PX - drawH) / 2f).toInt()
+        val left = ((targetSizePx - drawW) / 2f).toInt()
+        val top = ((targetSizePx - drawH) / 2f).toInt()
         val dst = Rect(left, top, (left + drawW).toInt(), (top + drawH).toInt())
 
         canvas.drawBitmap(source, null, dst, paint)
+        return out
+    }
+
+    fun scaleForIslandIcon(source: Bitmap): Bitmap {
+        if (source.width == ISLAND_ICON_SIZE_PX &&
+            source.height == ISLAND_ICON_SIZE_PX &&
+            source.config == Bitmap.Config.ARGB_8888
+        ) {
+            return source
+        }
+        return normalizeCrestBitmap(source, ISLAND_ICON_SIZE_PX)
+    }
+
+    fun buildDualSmallIslandBitmap(
+        homeBitmap: Bitmap,
+        awayBitmap: Bitmap,
+        goalSide: EventSide? = null,
+        highlightHex: String = "#22C55E"
+    ): Bitmap {
+        val size = ISLAND_ICON_SIZE_PX
+        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+        val w = size.toFloat()
+        val h = size.toFloat()
+
+        // Crisp dark glass capsule backdrop so smallIslandArea circle/pill is clear over any wallpaper
+        val bgRect = RectF(2f, 16f, w - 2f, h - 16f)
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, bgRect.top,
+                w, bgRect.bottom,
+                Color.parseColor("#FF101829"),
+                Color.parseColor("#FF060911"),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRoundRect(bgRect, h * 0.34f, h * 0.34f, bgPaint)
+
+        val borderColor = if (goalSide != null && goalSide != EventSide.NEUTRAL) {
+            runCatching { Color.parseColor(highlightHex) }.getOrDefault(Color.parseColor("#FF22C55E"))
+        } else {
+            Color.argb(95, 255, 255, 255)
+        }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = if (goalSide != null) 3.0f else 1.8f
+            color = borderColor
+        }
+        canvas.drawRoundRect(bgRect, h * 0.34f, h * 0.34f, borderPaint)
+
+        // Draw home mini-crest on left & away mini-crest on right
+        val crestBox = (size * 0.42f).toInt()
+        val cy = (size - crestBox) / 2
+        val leftDst = Rect(6, cy, 6 + crestBox, cy + crestBox)
+        val rightDst = Rect(size - 6 - crestBox, cy, size - 6, cy + crestBox)
+
+        canvas.drawBitmap(homeBitmap, null, leftDst, paint)
+        canvas.drawBitmap(awayBitmap, null, rightDst, paint)
+
+        // Subtle center divider dot
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(180, 148, 163, 184)
+        }
+        canvas.drawCircle(w * 0.5f, h * 0.5f, 2.2f, dotPaint)
+
         return out
     }
 
@@ -62,7 +134,6 @@ object CrestBitmapProcessor {
             val sat = hsv[1]
             val value = hsv[2]
 
-            // Filter grays, near-whites, near-blacks
             if (sat < 0.25f) continue
             if (value < 0.16f) continue
             if (value > 0.94f && sat < 0.35f) continue
@@ -84,7 +155,6 @@ object CrestBitmapProcessor {
         val avgG = ((bucketGreen[bestBucket] ?: 0L) / count).toInt().coerceIn(0, 255)
         val avgB = ((bucketBlue[bestBucket] ?: 0L) / count).toInt().coerceIn(0, 255)
 
-        // Ensure highlight color remains punchy on dark HyperIsland surfaces
         val finalHsv = FloatArray(3)
         Color.RGBToHSV(avgR, avgG, avgB, finalHsv)
         finalHsv[1] = finalHsv[1].coerceAtLeast(0.55f)

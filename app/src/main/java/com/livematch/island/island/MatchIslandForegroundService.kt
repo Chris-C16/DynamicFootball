@@ -75,7 +75,6 @@ class MatchIslandForegroundService : Service() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_ON -> {
-                    // Resync pill minute immediately when screen turns on
                     performSync(forceFloat = false, isCriticalEvent = true, forceNotify = true)
                     scheduleNextMinuteTick()
                 }
@@ -213,7 +212,6 @@ class MatchIslandForegroundService : Service() {
             return
         }
 
-        // Zero-battery screen-off guard: never update for minute-only ticks while screen is off
         if (!isScreenInteractive() && !isCriticalEvent) {
             return
         }
@@ -223,7 +221,6 @@ class MatchIslandForegroundService : Service() {
 
         syncJob?.cancel()
         syncJob = serviceScope.launch {
-            // Ensure crest colors are synced if newly fetched
             val homeCrest = TeamCrestRepository.getOrFetchCrest(applicationContext, active.homeTeam)
             val awayCrest = TeamCrestRepository.getOrFetchCrest(applicationContext, active.awayTeam)
             MatchStateRepository.updateTeamCrestColors(
@@ -235,11 +232,12 @@ class MatchIslandForegroundService : Service() {
             val refreshedActive = MatchStateRepository.getActiveMatch() ?: return@launch
             val count = MatchStateRepository.getSnapshotMatches().size
             val ts = System.currentTimeMillis()
+            val floatNow = effectiveFloat && refreshedActive.isGoalHighlightActive(ts)
             notifier.notifyIfChanged(
                 match = refreshedActive,
                 totalMatchCount = count,
-                enableFloat = effectiveFloat && refreshedActive.isGoalHighlightActive(ts),
-                force = forceNotify,
+                enableFloat = floatNow,
+                force = forceNotify || floatNow,
                 nowMs = ts
             )
 

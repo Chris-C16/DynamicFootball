@@ -45,12 +45,16 @@ class HyperIslandPayloadBuilderTest {
             goalHighlightSide = highlightSide,
             goalHighlightUntilMs = highlightUntilMs,
             homeColorHex = "#1D4ED8",
-            awayColorHex = "#DC2626"
+            awayColorHex = "#DC2626",
+            competitionName = "Serie A",
+            matchdayOrRound = "Giornata 14",
+            homeRank = 1,
+            awayRank = 4
         )
     }
 
     @Test
-    fun `builds valid param_v2 JSON with mandatory miui_focus_pic prefix`() {
+    fun `builds valid param_v2 JSON with mandatory miui_focus_pic prefix and small dual crest`() {
         val now = 1_000_000L
         val match = sampleMatch(now)
         val result = MatchIslandPayloadBuilder.buildPayload(
@@ -64,6 +68,7 @@ class HyperIslandPayloadBuilderTest {
         val root = JSONObject(result.jsonString)
         val paramV2 = root.getJSONObject("param_v2")
         assertFalse(paramV2.getBoolean("enableFloat"))
+        assertFalse(paramV2.getBoolean("islandFirstFloat"))
         assertTrue(paramV2.getBoolean("updatable"))
 
         val paramIsland = paramV2.getJSONObject("param_island")
@@ -83,12 +88,13 @@ class HyperIslandPayloadBuilderTest {
         assertTrue(smallPic.startsWith("miui.focus.pic_"))
         assertEquals("miui.focus.pic_home", leftPic)
         assertEquals("miui.focus.pic_away", rightPic)
+        assertEquals("miui.focus.pic_small", smallPic)
         assertEquals("2", left.getJSONObject("textInfo").getString("title"))
         assertEquals("1", right.getJSONObject("textInfo").getString("title"))
     }
 
     @Test
-    fun `applies goal highlight color, GOL label, enableFloat and smallIslandArea for away goal`() {
+    fun `applies goal highlight color, GOL plus score, islandFirstFloat and smallIslandArea for away goal`() {
         val now = 1_000_000L
         val match = sampleMatch(now, highlightSide = EventSide.AWAY, highlightUntilMs = now + 6000L)
         val result = MatchIslandPayloadBuilder.buildPayload(
@@ -102,6 +108,7 @@ class HyperIslandPayloadBuilderTest {
         val root = JSONObject(result.jsonString)
         val paramV2 = root.getJSONObject("param_v2")
         assertTrue(paramV2.getBoolean("enableFloat"))
+        assertTrue(paramV2.getBoolean("islandFirstFloat"))
 
         val paramIsland = paramV2.getJSONObject("param_island")
         assertEquals("#DC2626", paramIsland.getString("highlightColor"))
@@ -112,7 +119,7 @@ class HyperIslandPayloadBuilderTest {
 
         assertEquals("2", leftText.getString("title"))
         assertFalse(leftText.getBoolean("showHighlightColor"))
-        assertEquals("GOL!", rightText.getString("title"))
+        assertEquals("GOL! 1", rightText.getString("title"))
         assertTrue(rightText.getBoolean("showHighlightColor"))
 
         val smallPic = paramIsland.getJSONObject("smallIslandArea").getJSONObject("picInfo").getString("pic")
@@ -152,7 +159,7 @@ class HyperIslandPayloadBuilderTest {
             .getJSONObject("param_island")
             .getJSONObject("bigIslandArea")
             .getJSONObject("imageTextInfoRight")
-        assertEquals("GOL! • 74'", rightGoal.getJSONObject("textInfo").getString("title"))
+        assertEquals("GOL! 1 • 74'", rightGoal.getJSONObject("textInfo").getString("title"))
         assertTrue(rightGoal.getJSONObject("textInfo").getBoolean("showHighlightColor"))
     }
 }

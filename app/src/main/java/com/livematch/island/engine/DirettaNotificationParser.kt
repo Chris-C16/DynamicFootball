@@ -19,13 +19,16 @@ data class ParsedMatchUpdate(
     val eventType: MatchEventType,
     val eventSide: EventSide,
     val scorerOrDetail: String,
+    val competitionName: String = "",
+    val matchdayOrRound: String = "",
+    val competitionAccentHex: String = "#38BDF8",
     val rawSummary: String
 )
 
 object DirettaNotificationParser {
 
     private val leadingTagRegex = Regex(
-        """^(?:⚽|🟥|❌|▶️|⏸️|🏁|⏱️|🎯|\s)*(?:gol!?|goal!?|rete!?|live|var|ft|ht|rig|pen|espulsione|cartellino\s+rosso|red\s+card|calcio\s+d['’]?inizio|kick[\s-]?off|intervallo|fine\s+partita|risultato\s+finale|full[\s-]?time|half[\s-]?time|inizio\s+2°?\s*tempo|second\s+half)\s*[:\-–—!]?\s*""",
+        """^(?:⚽|🟥|🟨|🔄|❌|▶️|⏸️|🏁|⏱️|🎯|\s)*(?:gol!?|goal!?|rete!?|live|var|ft|ht|rig|pen|espulsione|cartellino\s+rosso|red\s+card|ammonizione|cartellino\s+giallo|yellow\s+card|doppio\s+giallo|second\s+yellow|sostituzione|cambio|substitution|calcio\s+d['’]?inizio|kick[\s-]?off|intervallo|fine\s+partita|risultato\s+finale|full[\s-]?time|half[\s-]?time|inizio\s+2°?\s*tempo|second\s+half)\s*[:\-–—!]?\s*""",
         RegexOption.IGNORE_CASE
     )
 
@@ -59,6 +62,28 @@ object DirettaNotificationParser {
         val bracketSide: EventSide
     )
 
+    private data class CompetitionSpec(
+        val keywords: List<String>,
+        val displayName: String,
+        val accentHex: String
+    )
+
+    private val knownCompetitions = listOf(
+        CompetitionSpec(listOf("champions league", "ucl"), "Champions League", "#2563EB"),
+        CompetitionSpec(listOf("europa league", "uel"), "Europa League", "#F97316"),
+        CompetitionSpec(listOf("conference league", "uecl"), "Conference League", "#10B981"),
+        CompetitionSpec(listOf("serie a"), "Serie A", "#0EA5E9"),
+        CompetitionSpec(listOf("serie b"), "Serie B", "#38BDF8"),
+        CompetitionSpec(listOf("coppa italia"), "Coppa Italia", "#10B981"),
+        CompetitionSpec(listOf("supercoppa"), "Supercoppa", "#F59E0B"),
+        CompetitionSpec(listOf("la liga", "laliga", "primera division"), "La Liga", "#F43F5E"),
+        CompetitionSpec(listOf("copa del rey"), "Copa del Rey", "#E11D48"),
+        CompetitionSpec(listOf("premier league", "epl"), "Premier League", "#8B5CF6"),
+        CompetitionSpec(listOf("fa cup"), "FA Cup", "#EF4444"),
+        CompetitionSpec(listOf("bundesliga"), "Bundesliga", "#EF4444"),
+        CompetitionSpec(listOf("ligue 1"), "Ligue 1", "#14B8A6")
+    )
+
     fun parseNotification(
         title: String,
         bigText: String = "",
@@ -77,7 +102,7 @@ object DirettaNotificationParser {
             val lineMatches = textLines.mapNotNull { line ->
                 parseSingleSegment(
                     header = line,
-                    body = "",
+                    body = subText,
                     existingMatches = existingMatches
                 )
             }
@@ -114,7 +139,6 @@ object DirettaNotificationParser {
         var extraction = extractTeamsAndScore(h)
         var scoreSourceFromBody = false
         if (extraction == null && b.isNotBlank()) {
-            // Try each chunk of body (bigText / text / subText)
             val chunks = b.split(" • ", "\n")
             for (chunk in chunks) {
                 val cand = extractTeamsAndScore(chunk.trim())
@@ -166,9 +190,26 @@ object DirettaNotificationParser {
         val isVar = Regex("""\bvar\b""").containsMatchIn(lower)
         val isVarDisallowed = scoreDecreased || isDisallowKeyword || (isVar && !hasGoalKeyword)
 
+        val isDoubleYellow = containsAny(
+            lower,
+            "doppio giallo", "secondo giallo", "2° giallo", "second yellow", "two yellow"
+        )
+
         val isRedCard = allText.contains("🟥") || containsAny(
             lower,
             "espulsione", "espulso", "cartellino rosso", "red card", "sent off"
+        )
+
+        val isYellowCard = !isDoubleYellow && !isRedCard && (
+            allText.contains("🟨") || containsAny(
+                lower,
+                "ammonizione", "ammonito", "cartellino giallo", "yellow card", "booked"
+            )
+        )
+
+        val isSubstitution = allText.contains("🔄") || containsAny(
+            lower,
+            "sostituzione", "cambio", "substitution", "entra ", "esce ", "sub:"
         )
 
         val isFullTime = containsAny(
@@ -206,7 +247,10 @@ object DirettaNotificationParser {
 
         val eventType = when {
             isVarDisallowed -> MatchEventType.VAR_DISALLOWED
+            isDoubleYellow -> MatchEventType.DOUBLE_YELLOW
             isRedCard -> MatchEventType.RED_CARD
+            isYellowCard -> MatchEventType.YELLOW_CARD
+            isSubstitution -> MatchEventType.SUBSTITUTION
             hasGoalKeyword || scoreIncreased || (bracketSide != EventSide.NEUTRAL && !isFullTime && !isHalfTime && !isPenalties) -> MatchEventType.GOAL
             isFullTime -> MatchEventType.FULLTIME
             isPenalties -> MatchEventType.PENALTIES
@@ -265,6 +309,9 @@ object DirettaNotificationParser {
             scoreFromBody = scoreSourceFromBody
         )
 
+        val (compName, compAccent) = extractCompetition(allText)
+        val roundStr = extractMatchdayOrRound(allText)
+
         return ParsedMatchUpdate(
             homeTeam = extraction.homeTeam,
             awayTeam = extraction.awayTeam,
@@ -277,8 +324,43 @@ object DirettaNotificationParser {
             eventType = eventType,
             eventSide = eventSide,
             scorerOrDetail = detail,
+            competitionName = compName,
+            matchdayOrRound = roundStr,
+            competitionAccentHex = compAccent,
             rawSummary = allText
         )
+    }
+
+    private fun extractCompetition(text: String): Pair<String, String> {
+        val lower = text.lowercase(Locale.ROOT)
+        for (spec in knownCompetitions) {
+            if (spec.keywords.any { kw -> Regex("""\b${Regex.escape(kw)}\b""").containsMatchIn(lower) }) {
+                return spec.displayName to spec.accentHex
+            }
+        }
+        return "" to "#38BDF8"
+    }
+
+    private fun extractMatchdayOrRound(text: String): String {
+        val giornataMatch = Regex(
+            """\b(?:giornata|round|matchday|turn[o]?)\s*(\d{1,2})\b|\b(\d{1,2})[ª°]?\s*giornata\b""",
+            RegexOption.IGNORE_CASE
+        ).find(text)
+        if (giornataMatch != null) {
+            val num = giornataMatch.groupValues[1].ifBlank { giornataMatch.groupValues[2] }
+            if (num.isNotBlank()) return "Giornata $num"
+        }
+
+        val koRegex = listOf(
+            Regex("""\b(?:ottavi(?:\s+di\s+finale)?|round\s+of\s+16)\b""", RegexOption.IGNORE_CASE) to "Ottavi",
+            Regex("""\b(?:quarti(?:\s+di\s+finale)?|quarter[\s-]?finals?)\b""", RegexOption.IGNORE_CASE) to "Quarti",
+            Regex("""\b(?:semifinal[ie]|semi[\s-]?finals?)\b""", RegexOption.IGNORE_CASE) to "Semifinale",
+            Regex("""\b(?:finalissima|gran\s+finale)\b""", RegexOption.IGNORE_CASE) to "Finale"
+        )
+        for ((regex, label) in koRegex) {
+            if (regex.containsMatchIn(text)) return label
+        }
+        return ""
     }
 
     private fun extractTeamsAndScore(segment: String): TeamScoreExtraction? {
@@ -289,10 +371,8 @@ object DirettaNotificationParser {
             cleaned = leadingTagRegex.replace(cleaned, "").trim()
         }
 
-        // Remove trailing event annotations in parentheses or after bullet/comma for team splitting
         val strippedForMatch = stripTrailingAnnotations(cleaned)
 
-        // Pattern 1: "Home 2 - 1 Away" or "Home [2]:1 Away"
         val m1 = scoreBetweenTeamsRegex.matchEntire(strippedForMatch)
         if (m1 != null) {
             val hRaw = cleanTeamName(m1.groupValues[1])
@@ -311,7 +391,6 @@ object DirettaNotificationParser {
             }
         }
 
-        // Pattern 2: "Home - Away 2:1" or "Home - Away" or "Home vs Away 2-1"
         val m2 = teamsSeparatedRegex.matchEntire(strippedForMatch)
         if (m2 != null) {
             val hRaw = cleanTeamName(m2.groupValues[1])
@@ -342,24 +421,20 @@ object DirettaNotificationParser {
 
     private fun stripTrailingAnnotations(text: String): String {
         var result = text.trim()
-        // Split off secondary clauses separated by bullet, pipe, or comma if teams already before it
         val sepIdx = listOf(" • ", " | ", ", ").mapNotNull { sep ->
             result.indexOf(sep).takeIf { it > 3 }
         }.minOrNull()
         if (sepIdx != null) {
             result = result.substring(0, sepIdx).trim()
         }
-        // Remove trailing parenthetical minutes/status like "(68')", "(45+2')", "(HT)", "(FT)"
         result = result.replace(
             Regex("""\s*\((?:\d{1,3}(?:\+\d{1,2})?['’′]?|HT|FT|RIG|PEN|LIVE|VAR|ET|SUP)\)\s*$""", RegexOption.IGNORE_CASE),
             ""
         ).trim()
-        // Remove trailing bare minute like "68'" or "45+2'"
         result = result.replace(
             Regex("""\s+\d{1,3}(?:\+\d{1,2})?['’′]\s*$"""),
             ""
         ).trim()
-        // Remove trailing bare period code like " HT" or " FT"
         result = result.replace(
             Regex("""\s+(?:HT|FT|RIG|PEN|LIVE)\s*$"""),
             ""
@@ -474,7 +549,6 @@ object DirettaNotificationParser {
         }
         if (bracketSide != EventSide.NEUTRAL) return bracketSide
 
-        // Check explicit team mention inside event body or "(Team)" tag
         val homeTokens = teamSearchTokens(homeTeam)
         val awayTokens = teamSearchTokens(awayTeam)
         val bodyLower = bodyText.lowercase(Locale.ROOT)
@@ -484,13 +558,12 @@ object DirettaNotificationParser {
         if (homeInBody && !awayInBody) return EventSide.HOME
         if (awayInBody && !homeInBody) return EventSide.AWAY
 
-        // Check "GOL Inter!" prefix in header
         val allLower = allText.lowercase(Locale.ROOT)
         val tagPatternHome = homeTokens.any { token ->
-            Regex("""(?:gol!?|goal!?|espulsione|red card)\s+(?:\w+\s+)?${Regex.escape(token)}\b""").containsMatchIn(allLower)
+            Regex("""(?:gol!?|goal!?|espulsione|red card|ammonizione|yellow card|sostituzione|cambio)\s+(?:\w+\s+)?${Regex.escape(token)}\b""").containsMatchIn(allLower)
         }
         val tagPatternAway = awayTokens.any { token ->
-            Regex("""(?:gol!?|goal!?|espulsione|red card)\s+(?:\w+\s+)?${Regex.escape(token)}\b""").containsMatchIn(allLower)
+            Regex("""(?:gol!?|goal!?|espulsione|red card|ammonizione|yellow card|sostituzione|cambio)\s+(?:\w+\s+)?${Regex.escape(token)}\b""").containsMatchIn(allLower)
         }
         if (tagPatternHome && !tagPatternAway) return EventSide.HOME
         if (tagPatternAway && !tagPatternHome) return EventSide.AWAY
@@ -527,17 +600,16 @@ object DirettaNotificationParser {
         }
         var cleaned = candidateSource
 
-        // Remove team pair and score if present in candidate
         if (cleaned.isNotBlank()) {
             cleaned = cleaned.replace(homeTeam, "", ignoreCase = true)
             cleaned = cleaned.replace(awayTeam, "", ignoreCase = true)
             cleaned = cleaned.replace(standaloneScoreRegex, "")
             cleaned = cleaned.replace(addedMinuteRegex, "")
             cleaned = cleaned.replace(regularMinuteRegex, "")
-            cleaned = cleaned.replace(Regex("""[⚽🟥❌▶️⏸️🏁⏱️🎯]"""), "")
+            cleaned = cleaned.replace(Regex("""[⚽🟥🟨🔄❌▶️⏸️🏁⏱️🎯]"""), "")
             cleaned = cleaned.replace(
                 Regex(
-                    """\b(?:gol!?|goal!?|rete!?|espulsione|cartellino\s+rosso|red\s+card|sent\s+off|gol\s+annullato|annullato|disallowed|no\s+goal|var|calcio\s+d['’]?inizio|kick[\s-]?off|fine\s+1°?\s*tempo|intervallo|half[\s-]?time|inizio\s+2°?\s*tempo|second\s+half|fine\s+partita|risultato\s+finale|full[\s-]?time|tempi\s+supplementari|extra\s+time|calci\s+di\s+rigore|penalties|live)\b""",
+                    """\b(?:gol!?|goal!?|rete!?|espulsione|cartellino\s+rosso|red\s+card|sent\s+off|ammonizione|cartellino\s+giallo|yellow\s+card|booked|doppio\s+giallo|second\s+yellow|sostituzione|cambio|substitution|gol\s+annullato|annullato|disallowed|no\s+goal|var|calcio\s+d['’]?inizio|kick[\s-]?off|fine\s+1°?\s*tempo|intervallo|half[\s-]?time|inizio\s+2°?\s*tempo|second\s+half|fine\s+partita|risultato\s+finale|full[\s-]?time|tempi\s+supplementari|extra\s+time|calci\s+di\s+rigore|penalties|live)\b""",
                     RegexOption.IGNORE_CASE
                 ),
                 ""
@@ -547,7 +619,6 @@ object DirettaNotificationParser {
                 .trim(' ', ':', '-', '–', '—', '•', ',', '.', '!', '(', ')')
         }
 
-        // Preserve concise "(Rig.)" or "(Aut.)" tags if stripped or present
         val hasPenaltyTag = Regex("""\((?:rig\.?|pen\.?)\)|\brigore\b|\bpenalty\b""", RegexOption.IGNORE_CASE)
             .containsMatchIn(candidateSource)
         val hasOwnGoalTag = Regex("""\b(?:autogol|own\s+goal|aut\.?)\b""", RegexOption.IGNORE_CASE)
@@ -572,8 +643,17 @@ object DirettaNotificationParser {
             MatchEventType.VAR_DISALLOWED -> {
                 if (cleaned.length >= 2) "Gol annullato VAR ($cleaned)" else "Gol annullato (VAR)"
             }
+            MatchEventType.YELLOW_CARD -> {
+                if (cleaned.length >= 2) "Ammonito $cleaned" else if (sideTeam.isNotBlank()) "Cartellino giallo $sideTeam" else "Cartellino giallo"
+            }
+            MatchEventType.DOUBLE_YELLOW -> {
+                if (cleaned.length >= 2) "Doppio giallo $cleaned" else if (sideTeam.isNotBlank()) "Doppio giallo $sideTeam" else "Doppio giallo"
+            }
             MatchEventType.RED_CARD -> {
                 if (cleaned.length >= 2) "Espulsione $cleaned" else if (sideTeam.isNotBlank()) "Espulsione $sideTeam" else "Cartellino rosso"
+            }
+            MatchEventType.SUBSTITUTION -> {
+                if (cleaned.length >= 2) "Cambio: $cleaned" else if (sideTeam.isNotBlank()) "Sostituzione $sideTeam" else "Sostituzione"
             }
             MatchEventType.KICKOFF -> "Calcio d'inizio"
             MatchEventType.HALFTIME -> "Fine 1° tempo"

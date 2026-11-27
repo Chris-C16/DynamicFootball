@@ -2,8 +2,6 @@ package com.livematch.island.ui
 
 import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,8 +12,6 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -68,8 +64,8 @@ import com.livematch.island.crests.TeamCrestRepository
 import com.livematch.island.engine.ClockDisplay
 import com.livematch.island.engine.DirettaListenerService
 import com.livematch.island.engine.MatchClock
-import com.livematch.island.engine.MatchSimulator
 import com.livematch.island.engine.MatchStateRepository
+import com.livematch.island.island.IslandEventIcons
 import com.livematch.island.island.MatchIslandForegroundService
 import com.livematch.island.model.EventSide
 import com.livematch.island.model.LiveMatch
@@ -78,7 +74,6 @@ import com.livematch.island.model.MatchEventType
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     font: FontFamily
@@ -101,6 +96,7 @@ fun HomeScreen(
         (shaderStatus != "AGSL Vogel16 OK" && shaderStatus != "AGSL non inizializzato")
 
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showMyTeamsSheet by remember { mutableStateOf(false) }
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(activeMatch?.id, activeMatch?.updatedAtMs) {
@@ -131,6 +127,7 @@ fun HomeScreen(
     var menuBtnBounds by remember { mutableStateOf(Rect.Zero) }
     var pillPreviewBounds by remember { mutableStateOf(Rect.Zero) }
     var heroCardBounds by remember { mutableStateOf(Rect.Zero) }
+    var myTeamsBounds by remember { mutableStateOf(Rect.Zero) }
     var simPanelBounds by remember { mutableStateOf(Rect.Zero) }
 
     val menuInteraction = remember { MutableInteractionSource() }
@@ -141,7 +138,8 @@ fun HomeScreen(
         shape1 = if (menuBtnBounds.isEmpty) GlassShapeSpec() else GlassShapeSpec(menuBtnBounds.translate(-rootTopLeft.x, -rootTopLeft.y), with(density) { 24.dp.toPx() }, if (menuPressed) 1.5f else 1.0f),
         shape2 = if (pillPreviewBounds.isEmpty) GlassShapeSpec() else GlassShapeSpec(pillPreviewBounds.translate(-rootTopLeft.x, -rootTopLeft.y), with(density) { 28.dp.toPx() }, 1.25f),
         shape3 = if (heroCardBounds.isEmpty) GlassShapeSpec() else GlassShapeSpec(heroCardBounds.translate(-rootTopLeft.x, -rootTopLeft.y), with(density) { 28.dp.toPx() }, 1.0f),
-        shape4 = if (simPanelBounds.isEmpty) GlassShapeSpec() else GlassShapeSpec(simPanelBounds.translate(-rootTopLeft.x, -rootTopLeft.y), with(density) { 26.dp.toPx() }, 1.0f),
+        shape4 = if (myTeamsBounds.isEmpty) GlassShapeSpec() else GlassShapeSpec(myTeamsBounds.translate(-rootTopLeft.x, -rootTopLeft.y), with(density) { 26.dp.toPx() }, 1.0f),
+        shape5 = if (simPanelBounds.isEmpty) GlassShapeSpec() else GlassShapeSpec(simPanelBounds.translate(-rootTopLeft.x, -rootTopLeft.y), with(density) { 26.dp.toPx() }, 1.0f),
         densityPx = density.density
     )
 
@@ -212,7 +210,6 @@ fun HomeScreen(
 
                 Spacer(Modifier.width(10.dp))
 
-                // Top-Right Hamburger Menu Button
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -318,65 +315,25 @@ fun HomeScreen(
                 }
             )
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
 
-            // Pannello Simulazione Test
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .reportBoundsInRoot { simPanelBounds = it }
-                    .iosGlassFallbackSurface(shaderFailed, RoundedCornerShape(26.dp), tintAlpha = 0.46f)
-                    .iosGlassSurfaceBorder(RoundedCornerShape(26.dp))
-                    .padding(16.dp)
-            ) {
-                Text(
-                    text = "MODALITÀ SIMULAZIONE TEST",
-                    fontFamily = font,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp,
-                    letterSpacing = 0.8.sp,
-                    color = Color(0xFF94A3B8)
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Simula eventi reali Diretta su HyperIsland (incluso multi-match e switch in pillola).",
-                    fontFamily = font,
-                    fontSize = 12.sp,
-                    color = Color(0xFFCBD5E1)
-                )
-                Spacer(Modifier.height(12.dp))
+            // Sezione "Le mie Squadre"
+            MyTeamsSummaryCard(
+                font = font,
+                shaderFailed = shaderFailed,
+                onBounds = { myTeamsBounds = it },
+                onOpenManageSheet = { showMyTeamsSheet = true }
+            )
 
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    SimButton("Simula Inizio", Color(0xFF0EA5E9), font) {
-                        MatchSimulator.simulateKickoff(context, scope)
-                    }
-                    SimButton("Simula Gol Casa", Color(0xFF22C55E), font) {
-                        MatchSimulator.simulateGoalHome(context, scope)
-                    }
-                    SimButton("Simula Gol Ospite", Color(0xFF10B981), font) {
-                        MatchSimulator.simulateGoalAway(context, scope)
-                    }
-                    SimButton("Simula Rosso", Color(0xFFEF4444), font) {
-                        MatchSimulator.simulateRedCard(context, scope)
-                    }
-                    SimButton("Simula VAR", Color(0xFFF59E0B), font) {
-                        MatchSimulator.simulateVarDisallowed(context, scope)
-                    }
-                    SimButton("Simula HT", Color(0xFF6366F1), font) {
-                        MatchSimulator.simulateHalfTime(context, scope)
-                    }
-                    SimButton("Simula Fine", Color(0xFF64748B), font) {
-                        MatchSimulator.simulateFullTime(context, scope)
-                    }
-                    SimButton("Simula 2ª Partita", Color(0xFFEC4899), font) {
-                        MatchSimulator.simulateSecondMatch(context, scope)
-                    }
-                }
-            }
+            Spacer(Modifier.height(14.dp))
+
+            // Pannello Simulatore Live "Testa la Pillola"
+            LiveSimulatorPanelCard(
+                font = font,
+                shaderFailed = shaderFailed,
+                scope = scope,
+                onBounds = { simPanelBounds = it }
+            )
 
             Spacer(Modifier.height(24.dp))
         }
@@ -385,7 +342,18 @@ fun HomeScreen(
     if (showSettingsSheet) {
         SettingsDiagnosticsSheet(
             font = font,
+            onOpenMyTeams = {
+                showSettingsSheet = false
+                showMyTeamsSheet = true
+            },
             onDismiss = { showSettingsSheet = false }
+        )
+    }
+
+    if (showMyTeamsSheet) {
+        MyTeamsBottomSheet(
+            font = font,
+            onDismiss = { showMyTeamsSheet = false }
         )
     }
 }
@@ -436,13 +404,13 @@ private fun ClosedPillPreview(
             Spacer(Modifier.width(8.dp))
             Text(
                 text = when {
-                    homeHl -> "GOL!"
+                    homeHl -> "GOL! ${match?.homeScore ?: 2}"
                     match != null -> match.homeScore.toString()
                     else -> "2"
                 },
                 fontFamily = font,
                 fontWeight = FontWeight.ExtraBold,
-                fontSize = 16.sp,
+                fontSize = 15.5.sp,
                 color = if (homeHl) parsedHlColor else Color.White
             )
 
@@ -461,7 +429,7 @@ private fun ClosedPillPreview(
 
             if (rightNoCrestFallback) {
                 val rightText = if (awayHl) {
-                    "GOL! • $clockLabel"
+                    "GOL! ${match?.awayScore ?: 1} • $clockLabel"
                 } else {
                     "${match?.awayScore ?: 1} • $clockLabel"
                 }
@@ -475,13 +443,13 @@ private fun ClosedPillPreview(
             } else {
                 Text(
                     text = when {
-                        awayHl -> "GOL!"
+                        awayHl -> "GOL! ${match?.awayScore ?: 1}"
                         match != null -> match.awayScore.toString()
                         else -> "1"
                     },
                     fontFamily = font,
                     fontWeight = FontWeight.ExtraBold,
-                    fontSize = 16.sp,
+                    fontSize = 15.5.sp,
                     color = if (awayHl) parsedHlColor else Color.White
                 )
                 Spacer(Modifier.width(8.dp))
@@ -520,7 +488,7 @@ private fun ActiveMatchHeroCard(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Ricevi una notifica da Diretta / Flashscore oppure premi un pulsante nel Pannello Simulazione qui sotto per vedere subito la pillola su HyperIsland.",
+                text = "Ricevi una notifica da Diretta / Flashscore oppure usa il Simulatore in basso per testare subito la pillola HyperIsland.",
                 fontFamily = font,
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
@@ -532,6 +500,41 @@ private fun ActiveMatchHeroCard(
         val clock: ClockDisplay = MatchClock.computeDisplay(match, nowMs)
         val progressFraction = (clock.progress.toFloat() / clock.maxProgress.coerceAtLeast(1).toFloat())
             .coerceIn(0f, 1f)
+        val compHeader = match.competitionHeaderText()
+        val compAccent = remember(match.competitionAccentHex) {
+            runCatching { Color(android.graphics.Color.parseColor(match.competitionAccentHex)) }
+                .getOrDefault(Color(0xFF38BDF8))
+        }
+
+        if (compHeader.isNotBlank()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .clip(RoundedCornerShape(50))
+                    .background(compAccent.copy(alpha = 0.18f))
+                    .border(0.8.dp, compAccent.copy(alpha = 0.55f), RoundedCornerShape(50))
+                    .padding(horizontal = 11.dp, vertical = 4.dp)
+            ) {
+                val compBmp = remember(match.competitionAccentHex) {
+                    IslandEventIcons.getCompetitionIcon(match.competitionAccentHex).asImageBitmap()
+                }
+                Image(
+                    bitmap = compBmp,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = compHeader,
+                    fontFamily = font,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp,
+                    color = Color.White
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+        }
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -542,7 +545,7 @@ private fun ActiveMatchHeroCard(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.weight(1f)
             ) {
-                CrestImage(bitmap = homeCrest, size = 58.dp)
+                CrestImage(bitmap = homeCrest, size = 56.dp)
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = match.homeTeam,
@@ -554,12 +557,28 @@ private fun ActiveMatchHeroCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = match.homeCode,
-                    fontFamily = font,
-                    fontSize = 11.sp,
-                    color = Color(0xFF94A3B8)
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = match.homeCode,
+                        fontFamily = font,
+                        fontSize = 11.sp,
+                        color = Color(0xFF94A3B8)
+                    )
+                    if (!match.isKnockout && match.homeRank != null) {
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "${match.homeRank}°",
+                            fontFamily = font,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                            color = Color(0xFFCBD5E1),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color.White.copy(alpha = 0.12f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
             }
 
             // Center Scoreboard
@@ -573,7 +592,7 @@ private fun ActiveMatchHeroCard(
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 36.sp,
                     letterSpacing = (-0.5).sp,
-                    color = Color.White
+                    color = if (match.isGoalHighlightActive(nowMs)) Color(0xFFFDE047) else Color.White
                 )
                 Spacer(Modifier.height(4.dp))
                 Box(
@@ -604,7 +623,7 @@ private fun ActiveMatchHeroCard(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.weight(1f)
             ) {
-                CrestImage(bitmap = awayCrest, size = 58.dp)
+                CrestImage(bitmap = awayCrest, size = 56.dp)
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = match.awayTeam,
@@ -616,12 +635,28 @@ private fun ActiveMatchHeroCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = match.awayCode,
-                    fontFamily = font,
-                    fontSize = 11.sp,
-                    color = Color(0xFF94A3B8)
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = match.awayCode,
+                        fontFamily = font,
+                        fontSize = 11.sp,
+                        color = Color(0xFF94A3B8)
+                    )
+                    if (!match.isKnockout && match.awayRank != null) {
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "${match.awayRank}°",
+                            fontFamily = font,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                            color = Color(0xFFCBD5E1),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color.White.copy(alpha = 0.12f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
             }
         }
 
@@ -650,7 +685,6 @@ private fun ActiveMatchHeroCard(
 
         Spacer(Modifier.height(14.dp))
 
-        // Timeline Events
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -702,8 +736,13 @@ private fun TimelineEventRow(
     val accent = when (event.type) {
         MatchEventType.GOAL -> Color(0xFF4ADE80)
         MatchEventType.VAR_DISALLOWED -> Color(0xFFFBBF24)
-        MatchEventType.RED_CARD -> Color(0xFFF87171)
+        MatchEventType.YELLOW_CARD -> Color(0xFFFACC15)
+        MatchEventType.RED_CARD, MatchEventType.DOUBLE_YELLOW -> Color(0xFFF87171)
+        MatchEventType.SUBSTITUTION -> Color(0xFF38BDF8)
         else -> Color(0xFF93C5FD)
+    }
+    val eventIconBitmap = remember(event.type) {
+        IslandEventIcons.getEventFrames6(event.type, isGoalHighlight = false).first().asImageBitmap()
     }
 
     Row(
@@ -720,10 +759,16 @@ private fun TimelineEventRow(
             fontWeight = FontWeight.Bold,
             fontSize = 12.sp,
             color = accent,
-            modifier = Modifier.width(44.dp)
+            modifier = Modifier.width(42.dp)
         )
+        Image(
+            bitmap = eventIconBitmap,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.width(7.dp))
         Text(
-            text = "${event.type.iconEmoji} ${event.description}",
+            text = event.description,
             fontFamily = font,
             fontWeight = FontWeight.Medium,
             fontSize = 12.5.sp,
@@ -762,50 +807,6 @@ private fun CrestImage(bitmap: Bitmap?, size: Dp) {
                 .size(size)
                 .clip(CircleShape)
                 .background(Color.White.copy(alpha = 0.14f))
-        )
-    }
-}
-
-@Composable
-private fun SimButton(
-    label: String,
-    accent: Color,
-    font: FontFamily,
-    onClick: () -> Unit
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.94f else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 560f),
-        label = "simScale"
-    )
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .iosGlassSurfaceBorder(
-                shape = RoundedCornerShape(50),
-                elevated = false,
-                pressed = pressed,
-                tintColor = accent.copy(alpha = 0.24f)
-            )
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = onClick
-            )
-            .padding(horizontal = 13.dp, vertical = 9.dp)
-    ) {
-        Text(
-            text = label,
-            fontFamily = font,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 12.sp,
-            color = Color.White
         )
     }
 }

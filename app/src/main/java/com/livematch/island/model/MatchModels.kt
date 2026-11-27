@@ -23,16 +23,19 @@ enum class MatchEventType(
     val iconEmoji: String,
     val isCritical: Boolean
 ) {
-    KICKOFF("▶️", true),
+    KICKOFF("▶", true),
     GOAL("⚽", true),
-    VAR_DISALLOWED("❌", true),
-    RED_CARD("🟥", true),
-    HALFTIME("⏸️", true),
-    SECOND_HALF("▶️", true),
-    EXTRA_TIME("⏱️", true),
-    PENALTIES("🎯", true),
-    FULLTIME("🏁", true),
-    SCORE_UPDATE("⚽", false)
+    VAR_DISALLOWED("VAR", true),
+    YELLOW_CARD("YC", false),
+    DOUBLE_YELLOW("2Y", true),
+    RED_CARD("RC", true),
+    SUBSTITUTION("SUB", false),
+    HALFTIME("HT", true),
+    SECOND_HALF("▶", true),
+    EXTRA_TIME("ET", true),
+    PENALTIES("PEN", true),
+    FULLTIME("FT", true),
+    SCORE_UPDATE("•", false)
 }
 
 data class MatchEvent(
@@ -45,7 +48,12 @@ data class MatchEvent(
 ) {
     fun formatSummary(): String {
         val minutePart = minuteDisplay.takeIf { it.isNotBlank() }?.let { "$it " }.orEmpty()
-        return "${type.iconEmoji} $minutePart$description".trim()
+        return "$minutePart$description".trim()
+    }
+
+    fun formatCleanSummaryForIsland(): String {
+        val minutePart = minuteDisplay.takeIf { it.isNotBlank() }?.let { "$it • " }.orEmpty()
+        return "$minutePart$description".trim()
     }
 }
 
@@ -69,20 +77,33 @@ data class LiveMatch(
     val fullTimeReachedAtMs: Long? = null,
     val homeColorHex: String = "#38BDF8",
     val awayColorHex: String = "#F43F5E",
+    val competitionName: String = "",
+    val matchdayOrRound: String = "",
+    val competitionAccentHex: String = "#38BDF8",
+    val homeRank: Int? = null,
+    val awayRank: Int? = null,
+    val isKnockout: Boolean = false,
     val updatedAtMs: Long = anchorTimestampMs
 ) {
     fun isGoalHighlightActive(nowMs: Long): Boolean {
         return goalHighlightSide != null && goalHighlightUntilMs > nowMs
     }
 
+    fun latestEvent(): MatchEvent? = timeline.firstOrNull()
+
     fun latestEventSummary(): String {
-        return timeline.firstOrNull()?.formatSummary() ?: when (period) {
-            MatchPeriod.HALF_TIME -> "⏸️ Intervallo"
-            MatchPeriod.FULL_TIME -> "🏁 Fine partita"
-            MatchPeriod.PENALTIES -> "🎯 Calci di rigore"
-            MatchPeriod.EXTRA_TIME -> "⏱️ Tempi supplementari"
-            else -> "⚽ Partita in corso"
+        return timeline.firstOrNull()?.formatCleanSummaryForIsland() ?: when (period) {
+            MatchPeriod.HALF_TIME -> "Intervallo"
+            MatchPeriod.FULL_TIME -> "Fine partita"
+            MatchPeriod.PENALTIES -> "Calci di rigore"
+            MatchPeriod.EXTRA_TIME -> "Tempi supplementari"
+            else -> "Partita in corso"
         }
+    }
+
+    fun competitionHeaderText(): String {
+        val parts = listOf(competitionName.trim(), matchdayOrRound.trim()).filter { it.isNotBlank() }
+        return parts.joinToString(" • ")
     }
 }
 

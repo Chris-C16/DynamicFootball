@@ -342,4 +342,33 @@ class DirettaNotificationParserTest {
         assertEquals(0, scheduleTime.first().homeScore)
         assertEquals(0, scheduleTime.first().awayScore)
     }
+
+    @Test
+    fun `parses yellow card, double yellow, substitution and competition round`() {
+        val yellow = DirettaNotificationParser.parseNotification(
+            title = "Inter 1 - 0 Milan",
+            text = "🟨 42' Ammonizione Barella (Inter)",
+            subText = "Serie A • Giornata 14"
+        ).first()
+        assertEquals(MatchEventType.YELLOW_CARD, yellow.eventType)
+        assertEquals(EventSide.HOME, yellow.eventSide)
+        assertEquals("Serie A", yellow.competitionName)
+        assertEquals("Giornata 14", yellow.matchdayOrRound)
+
+        val doubleYellow = DirettaNotificationParser.parseNotification(
+            title = "Inter 1 - 0 Milan",
+            text = "65' Doppio giallo Theo Hernandez (Milan)"
+        ).first()
+        assertEquals(MatchEventType.DOUBLE_YELLOW, doubleYellow.eventType)
+        assertEquals(EventSide.AWAY, doubleYellow.eventSide)
+
+        val sub = DirettaNotificationParser.parseNotification(
+            title = "Real Madrid 2 - 1 Barcellona",
+            text = "🔄 71' Sostituzione Modric per Camavinga",
+            subText = "Champions League • Ottavi"
+        ).first()
+        assertEquals(MatchEventType.SUBSTITUTION, sub.eventType)
+        assertEquals("Champions League", sub.competitionName)
+        assertEquals("Ottavi", sub.matchdayOrRound)
+    }
 }

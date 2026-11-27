@@ -6,7 +6,9 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Build
 import android.os.Process
+import com.livematch.island.crests.TeamAliasRegistry
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.json.JSONArray
 import java.io.PrintWriter
 import java.io.StringWriter
 import kotlin.system.exitProcess
@@ -35,6 +37,8 @@ object AppPreferences {
     private const val KEY_LAST_CRASH = "last_uncaught_crash"
     private const val KEY_SHADER_SAFE_MODE = "shader_safe_mode"
     private const val KEY_SHADER_PENDING_FRAME = "shader_pending_frame"
+    private const val KEY_FAVORITE_TEAMS_JSON = "favorite_teams_json"
+    private const val KEY_ONLY_FAVORITES_FILTER = "only_favorites_filter"
 
     const val DEFAULT_GOAL_HIGHLIGHT_SECONDS = 6
     const val MIN_GOAL_HIGHLIGHT_SECONDS = 3
@@ -59,6 +63,8 @@ object AppPreferences {
     val lastUncaughtCrash = MutableStateFlow("")
     val shaderSafeMode = MutableStateFlow(false)
     val lastIslandJsonPreview = MutableStateFlow("")
+    val favoriteTeams = MutableStateFlow<List<String>>(emptyList())
+    val onlyFavoriteTeamsFilter = MutableStateFlow(false)
 
     private fun safeString(sp: SharedPreferences, key: String, fallback: String): String {
         return try {
@@ -99,6 +105,8 @@ object AppPreferences {
         batteryStepDone.value = safeBoolean(sp, KEY_BATTERY_STEP_DONE, false)
         autoStartStepDone.value = safeBoolean(sp, KEY_AUTOSTART_STEP_DONE, false)
         lastUncaughtCrash.value = safeString(sp, KEY_LAST_CRASH, "")
+        onlyFavoriteTeamsFilter.value = safeBoolean(sp, KEY_ONLY_FAVORITES_FILTER, false)
+        favoriteTeams.value = decodeTeamsList(safeString(sp, KEY_FAVORITE_TEAMS_JSON, "[]"))
 
         val wasPending = safeBoolean(sp, KEY_SHADER_PENDING_FRAME, false)
         val savedSafeMode = safeBoolean(sp, KEY_SHADER_SAFE_MODE, false)
@@ -113,6 +121,76 @@ object AppPreferences {
             shaderSafeMode.value = true
         } else {
             shaderSafeMode.value = savedSafeMode
+        }
+    }
+
+    fun toggleFavoriteTeam(context: Context, teamName: String) {
+        init(context)
+        val clean = teamName.trim()
+        if (clean.isBlank()) return
+        val targetSlug = TeamAliasRegistry.canonicalMatchSlug(clean)
+        val current = favoriteTeams.value.toMutableList()
+        val existingIdx = current.indexOfFirst {
+            TeamAliasRegistry.canonicalMatchSlug(it) == targetSlug
+        }
+        if (existingIdx >= 0) {
+            current.removeAt(existingIdx)
+        } else {
+            current.add(clean)
+        }
+        saveFavoritesLocked(current)
+    }
+
+    fun addFavoriteTeam(context: Context, teamName: String) {
+        init(context)
+        val clean = teamName.trim()
+        if (clean.isBlank()) return
+        val targetSlug = TeamAliasRegistry.canonicalMatchSlug(clean)
+        val current = favoriteTeams.value.toMutableList()
+        if (current.none { TeamAliasRegistry.canonicalMatchSlug(it) == targetSlug }) {
+            current.add(clean)
+            saveFavoritesLocked(current)
+        }
+    }
+
+    fun isFavoriteTeam(teamName: String): Boolean {
+        val targetSlug = TeamAliasRegistry.canonicalMatchSlug(teamName)
+        return favoriteTeams.value.any {
+            TeamAliasRegistry.canonicalMatchSlug(it) == targetSlug
+        }
+    }
+
+    fun matchesFavoriteFilter(homeTeam: String, awayTeam: String): Boolean {
+        if (!onlyFavoriteTeamsFilter.value) return true
+        val favs = favoriteTeams.value
+        if (favs.isEmpty()) return true
+        return isFavoriteTeam(homeTeam) || isFavoriteTeam(awayTeam)
+    }
+
+    fun setOnlyFavoriteTeamsFilter(context: Context, enabled: Boolean) {
+        init(context)
+        onlyFavoriteTeamsFilter.value = enabled
+        prefs?.edit()?.putBoolean(KEY_ONLY_FAVORITES_FILTER, enabled)?.apply()
+    }
+
+    private fun saveFavoritesLocked(list: List<String>) {
+        favoriteTeams.value = list
+        val arr = JSONArray()
+        list.forEach { arr.put(it) }
+        prefs?.edit()?.putString(KEY_FAVORITE_TEAMS_JSON, arr.toString())?.apply()
+    }
+
+    private fun decodeTeamsList(raw: String): List<String> {
+        return try {
+            val arr = JSONArray(raw)
+            val list = ArrayList<String>(arr.length())
+            for (i in 0 until arr.length()) {
+                val item = arr.optString(i).trim()
+                if (item.isNotBlank()) list.add(item)
+            }
+            list
+        } catch (_: Throwable) {
+            emptyList()
         }
     }
 

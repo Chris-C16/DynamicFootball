@@ -1,7 +1,9 @@
 package com.livematch.island.engine
 
 import android.content.Context
+import com.livematch.island.AppPreferences
 import com.livematch.island.crests.CrestBitmapProcessor
+import com.livematch.island.crests.LeagueStandingsRepository
 import com.livematch.island.crests.TeamAliasRegistry
 import com.livematch.island.model.EventSide
 import com.livematch.island.model.LiveMatch
@@ -86,7 +88,8 @@ object MatchStateRepository {
     fun ingestParsedUpdate(
         parsed: ParsedMatchUpdate,
         nowMs: Long = System.currentTimeMillis(),
-        goalHighlightDurationMs: Long = 6000L
+        goalHighlightDurationMs: Long = 6000L,
+        favoriteTeamSlugs: Set<String> = defaultFavoriteSlugs()
     ): IngestResult {
         synchronized(lock) {
             val existing = findExistingMatchLocked(parsed.homeTeam, parsed.awayTeam)
@@ -109,6 +112,14 @@ object MatchStateRepository {
                 existing?.anchorAddedMinute ?: 0
             }
             val minuteLabel = MatchClock.formatMinuteLabel(resolvedMinute, resolvedAdded, resolvedPeriod)
+
+            val nextCompName = parsed.competitionName.ifBlank { existing?.competitionName.orEmpty() }
+            val nextRound = parsed.matchdayOrRound.ifBlank { existing?.matchdayOrRound.orEmpty() }
+            val nextCompAccent = if (parsed.competitionName.isNotBlank()) {
+                parsed.competitionAccentHex
+            } else {
+                existing?.competitionAccentHex ?: LeagueStandingsRepository.accentForCompetition(nextCompName)
+            }
 
             if (existing == null) {
                 val initTimeline = listOf(
@@ -143,12 +154,13 @@ object MatchStateRepository {
                     fullTimeReachedAtMs = if (resolvedPeriod == MatchPeriod.FULL_TIME) nowMs else null,
                     homeColorHex = CrestBitmapProcessor.deterministicTeamColorHex(parsed.homeTeam),
                     awayColorHex = CrestBitmapProcessor.deterministicTeamColorHex(parsed.awayTeam),
+                    competitionName = nextCompName,
+                    matchdayOrRound = nextRound,
+                    competitionAccentHex = nextCompAccent,
                     updatedAtMs = nowMs
                 )
                 matchesMap[matchId] = created
-                if (_activeMatchId.value == null || parsed.eventType.isCritical) {
-                    _activeMatchId.value = matchId
-                }
+                maybePromoteActiveMatchLocked(created, parsed.eventType.isCritical, favoriteTeamSlugs)
                 emitAndPersistLocked()
                 return IngestResult(
                     match = created,
@@ -197,6 +209,9 @@ object MatchStateRepository {
                         anchorTimestampMs = if (parsed.minute != null) nowMs else existing.anchorTimestampMs,
                         hasExplicitMinute = existing.hasExplicitMinute || parsed.minute != null,
                         timeline = updatedTimeline,
+                        competitionName = nextCompName,
+                        matchdayOrRound = nextRound,
+                        competitionAccentHex = nextCompAccent,
                         updatedAtMs = nowMs
                     )
                     matchesMap[matchId] = updatedMatch
@@ -210,7 +225,6 @@ object MatchStateRepository {
                     )
                 }
 
-                // Exact or redundant duplicate within 90s: ignore without re-triggering
                 if (parsed.minute == null) {
                     return IngestResult(
                         match = existing,
@@ -244,10 +258,13 @@ object MatchStateRepository {
                     timeline = (listOf(varEvent) + existing.timeline).take(MAX_TIMELINE_EVENTS),
                     goalHighlightSide = null,
                     goalHighlightUntilMs = 0L,
+                    competitionName = nextCompName,
+                    matchdayOrRound = nextRound,
+                    competitionAccentHex = nextCompAccent,
                     updatedAtMs = nowMs
                 )
                 matchesMap[matchId] = updated
-                _activeMatchId.value = matchId
+                maybePromoteActiveMatchLocked(updated, true, favoriteTeamSlugs)
                 emitAndPersistLocked()
                 return IngestResult(
                     match = updated,
@@ -258,9 +275,9 @@ object MatchStateRepository {
                 )
             }
 
-            // Standard event update (GOAL, RED_CARD, HALFTIME, SECOND_HALF, FULLTIME, SCORE_UPDATE, etc.)
-            val newGoalTriggered = parsed.eventType == MatchEventType.GOAL &&
-                (parsed.homeScore > existing.homeScore || parsed.awayScore > existing.awayScore || !withinEnrichmentWindow)
+            val scoreIncreased = parsed.homeScore > existing.homeScore || parsed.awayScore > existing.awayScore
+            val newGoalTriggered = (parsed.eventType == MatchEventType.GOAL && (scoreIncreased || !withinEnrichmentWindow)) ||
+                (scoreIncreased && parsed.eventType != MatchEventType.VAR_DISALLOWED)
 
             val shouldAddTimelineEvent = parsed.eventType != MatchEventType.SCORE_UPDATE ||
                 !sameScore ||
@@ -323,12 +340,15 @@ object MatchStateRepository {
                 } else {
                     null
                 },
+                competitionName = nextCompName,
+                matchdayOrRound = nextRound,
+                competitionAccentHex = nextCompAccent,
                 updatedAtMs = nowMs
             )
 
             matchesMap[matchId] = updated
             if (_activeMatchId.value == null || newGoalTriggered) {
-                _activeMatchId.value = matchId
+                maybePromoteActiveMatchLocked(updated, newGoalTriggered, favoriteTeamSlugs)
             }
             emitAndPersistLocked()
             return IngestResult(
@@ -338,6 +358,63 @@ object MatchStateRepository {
                 goalHighlightTriggered = newGoalTriggered,
                 isEnrichmentOnly = false
             )
+        }
+    }
+
+    fun updateMatchLeagueMetadata(
+        matchId: String,
+        competitionName: String,
+        matchdayOrRound: String,
+        competitionAccentHex: String,
+        homeRank: Int?,
+        awayRank: Int?,
+        isKnockout: Boolean
+    ): Boolean {
+        synchronized(lock) {
+            val current = matchesMap[matchId] ?: return false
+            val nextComp = competitionName.ifBlank { current.competitionName }
+            val nextRound = matchdayOrRound.ifBlank { current.matchdayOrRound }
+            val nextAccent = competitionAccentHex.ifBlank { current.competitionAccentHex }
+            val nextHomeRank = if (isKnockout) null else (homeRank ?: current.homeRank)
+            val nextAwayRank = if (isKnockout) null else (awayRank ?: current.awayRank)
+
+            val updated = current.copy(
+                competitionName = nextComp,
+                matchdayOrRound = nextRound,
+                competitionAccentHex = nextAccent,
+                homeRank = nextHomeRank,
+                awayRank = nextAwayRank,
+                isKnockout = isKnockout
+            )
+            if (updated == current) return false
+            matchesMap[matchId] = updated
+            emitAndPersistLocked()
+            return true
+        }
+    }
+
+    fun advanceMatchClockForSimulation(matchId: String, deltaMinutes: Int, nowMs: Long = System.currentTimeMillis()): LiveMatch? {
+        synchronized(lock) {
+            val current = matchesMap[matchId] ?: return null
+            val display = MatchClock.computeDisplay(current, nowMs)
+            val nextMin = (display.minute + deltaMinutes).coerceIn(1, 120)
+            val nextPeriod = when {
+                current.period == MatchPeriod.HALF_TIME || current.period == MatchPeriod.PRE_MATCH -> MatchPeriod.FIRST_HALF
+                current.period == MatchPeriod.FIRST_HALF && nextMin >= 46 -> MatchPeriod.SECOND_HALF
+                current.period == MatchPeriod.SECOND_HALF && nextMin > 90 -> MatchPeriod.EXTRA_TIME
+                else -> current.period
+            }
+            val updated = current.copy(
+                period = nextPeriod,
+                anchorMinute = nextMin,
+                anchorAddedMinute = 0,
+                anchorTimestampMs = nowMs,
+                hasExplicitMinute = true,
+                updatedAtMs = nowMs
+            )
+            matchesMap[matchId] = updated
+            emitAndPersistLocked()
+            return updated
         }
     }
 
@@ -425,6 +502,42 @@ object MatchStateRepository {
         }
     }
 
+    private fun maybePromoteActiveMatchLocked(
+        candidate: LiveMatch,
+        forcePromote: Boolean,
+        favoriteSlugs: Set<String>
+    ) {
+        val currentId = _activeMatchId.value
+        val currentActive = currentId?.let { matchesMap[it] }
+        if (currentActive == null) {
+            _activeMatchId.value = candidate.id
+            return
+        }
+        val candidateIsFav = isMatchFavorite(candidate, favoriteSlugs)
+        val currentIsFav = isMatchFavorite(currentActive, favoriteSlugs)
+
+        if (favoriteSlugs.isNotEmpty() && !currentIsFav && candidateIsFav) {
+            _activeMatchId.value = candidate.id
+            return
+        }
+        if (forcePromote && (candidateIsFav || !currentIsFav)) {
+            _activeMatchId.value = candidate.id
+        }
+    }
+
+    private fun isMatchFavorite(match: LiveMatch, favoriteSlugs: Set<String>): Boolean {
+        if (favoriteSlugs.isEmpty()) return false
+        val h = TeamAliasRegistry.canonicalMatchSlug(match.homeTeam)
+        val a = TeamAliasRegistry.canonicalMatchSlug(match.awayTeam)
+        return h in favoriteSlugs || a in favoriteSlugs
+    }
+
+    private fun defaultFavoriteSlugs(): Set<String> {
+        return AppPreferences.favoriteTeams.value
+            .map { TeamAliasRegistry.canonicalMatchSlug(it) }
+            .toSet()
+    }
+
     private fun findExistingMatchLocked(homeTeam: String, awayTeam: String): LiveMatch? {
         val hSlug = TeamAliasRegistry.canonicalMatchSlug(homeTeam)
         val aSlug = TeamAliasRegistry.canonicalMatchSlug(awayTeam)
@@ -489,6 +602,12 @@ object MatchStateRepository {
             obj.put("fullTimeReachedAtMs", m.fullTimeReachedAtMs ?: JSONObject.NULL)
             obj.put("homeColorHex", m.homeColorHex)
             obj.put("awayColorHex", m.awayColorHex)
+            obj.put("competitionName", m.competitionName)
+            obj.put("matchdayOrRound", m.matchdayOrRound)
+            obj.put("competitionAccentHex", m.competitionAccentHex)
+            obj.put("homeRank", m.homeRank ?: JSONObject.NULL)
+            obj.put("awayRank", m.awayRank ?: JSONObject.NULL)
+            obj.put("isKnockout", m.isKnockout)
             obj.put("updatedAtMs", m.updatedAtMs)
 
             val evArr = JSONArray()
@@ -541,6 +660,8 @@ object MatchStateRepository {
                 EventSide.valueOf(obj.optString("goalHighlightSide"))
             }.getOrNull()
             val fullTimeAt = if (obj.isNull("fullTimeReachedAtMs")) null else obj.optLong("fullTimeReachedAtMs")
+            val homeRank = if (obj.isNull("homeRank")) null else obj.optInt("homeRank").takeIf { it > 0 }
+            val awayRank = if (obj.isNull("awayRank")) null else obj.optInt("awayRank").takeIf { it > 0 }
 
             list.add(
                 LiveMatch(
@@ -564,6 +685,12 @@ object MatchStateRepository {
                     fullTimeReachedAtMs = fullTimeAt,
                     homeColorHex = obj.optString("homeColorHex", "#38BDF8"),
                     awayColorHex = obj.optString("awayColorHex", "#F43F5E"),
+                    competitionName = obj.optString("competitionName", ""),
+                    matchdayOrRound = obj.optString("matchdayOrRound", ""),
+                    competitionAccentHex = obj.optString("competitionAccentHex", "#38BDF8"),
+                    homeRank = homeRank,
+                    awayRank = awayRank,
+                    isKnockout = obj.optBoolean("isKnockout", false),
                     updatedAtMs = obj.optLong("updatedAtMs")
                 )
             )

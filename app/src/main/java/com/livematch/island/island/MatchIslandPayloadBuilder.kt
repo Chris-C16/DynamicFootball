@@ -15,6 +15,7 @@ data class IslandPayloadResult(
     val isHomeHighlight: Boolean,
     val isAwayHighlight: Boolean,
     val smallIslandPicKey: String,
+    val isFirstFloat: Boolean,
     val dedupKey: String
 )
 
@@ -25,6 +26,7 @@ object MatchIslandPayloadBuilder {
     const val EXTRA_FOCUS_RV = "miui.focus.rv"
     const val PIC_HOME_KEY = "miui.focus.pic_home"
     const val PIC_AWAY_KEY = "miui.focus.pic_away"
+    const val PIC_SMALL_KEY = "miui.focus.pic_small"
 
     fun buildPayload(
         match: LiveMatch,
@@ -39,6 +41,7 @@ object MatchIslandPayloadBuilder {
         val isGoalHighlight = match.isGoalHighlightActive(nowMs)
         val homeHighlight = isGoalHighlight && match.goalHighlightSide == EventSide.HOME
         val awayHighlight = isGoalHighlight && match.goalHighlightSide == EventSide.AWAY
+        val floatActive = enableFloat || isGoalHighlight
 
         val highlightColorHex = when {
             awayHighlight -> match.awayColorHex
@@ -47,19 +50,20 @@ object MatchIslandPayloadBuilder {
             else -> match.homeColorHex
         }
 
-        val leftTitle = if (homeHighlight) "GOL!" else match.homeScore.toString()
+        // Durante i 6s di alert gol mostra "GOL! <punteggio>", poi ripristina il numero gol pulito
+        val leftTitle = if (homeHighlight) "GOL! ${match.homeScore}" else match.homeScore.toString()
         val rightTitle = when {
-            rightSideNoCrestFallback && awayHighlight -> "GOL! • $minuteText"
+            rightSideNoCrestFallback && awayHighlight -> "GOL! ${match.awayScore} • $minuteText"
             rightSideNoCrestFallback -> "${match.awayScore} • $minuteText"
-            awayHighlight -> "GOL!"
+            awayHighlight -> "GOL! ${match.awayScore}"
             else -> match.awayScore.toString()
         }
 
+        // In stato normale smallIslandArea mostra i due mini-stemmi affiancati; al gol evidenzia la squadra che segna
         val smallIslandPicKey = when {
             awayHighlight -> PIC_AWAY_KEY
             homeHighlight -> PIC_HOME_KEY
-            match.lastGoalSide == EventSide.AWAY -> PIC_AWAY_KEY
-            else -> PIC_HOME_KEY
+            else -> PIC_SMALL_KEY
         }
 
         val aodTitle = "${match.homeTeam} ${match.homeScore} - ${match.awayScore} ${match.awayTeam}"
@@ -143,7 +147,8 @@ object MatchIslandPayloadBuilder {
         val paramV2 = JSONObject().apply {
             put("protocol", 1)
             put("business", "sport")
-            put("enableFloat", enableFloat)
+            put("islandFirstFloat", floatActive)
+            put("enableFloat", floatActive)
             put("updatable", true)
             put("ticker", ticker)
             put("aodTitle", aodTitle)
@@ -161,9 +166,14 @@ object MatchIslandPayloadBuilder {
             homeHighlight.toString(),
             awayHighlight.toString(),
             rightSideNoCrestFallback.toString(),
-            enableFloat.toString(),
+            floatActive.toString(),
             (totalMatchCount >= 2).toString(),
             match.latestEventSummary(),
+            match.latestEvent()?.type?.name.orEmpty(),
+            match.competitionHeaderText(),
+            match.homeRank?.toString().orEmpty(),
+            match.awayRank?.toString().orEmpty(),
+            match.isKnockout.toString(),
             match.homeColorHex,
             match.awayColorHex
         ).joinToString("|")
@@ -178,6 +188,7 @@ object MatchIslandPayloadBuilder {
             isHomeHighlight = homeHighlight,
             isAwayHighlight = awayHighlight,
             smallIslandPicKey = smallIslandPicKey,
+            isFirstFloat = floatActive,
             dedupKey = dedupKey
         )
     }
