@@ -125,70 +125,90 @@ object IslandEventIcons {
     }
 
     private fun drawFootballFrame(angleDeg: Float, scale: Float, highlightGlow: Boolean): Bitmap {
-        val key = "ball_${angleDeg.toInt()}_${(scale * 100).toInt()}_$highlightGlow"
+        val key = "ball_v2_${angleDeg.toInt()}_${(scale * 100).toInt()}_$highlightGlow"
         return singleCache.getOrPut(key) {
             val bmp = Bitmap.createBitmap(MICRO_ICON_PX, MICRO_ICON_PX, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
             val c = MICRO_ICON_PX / 2f
-            val r = (MICRO_ICON_PX * 0.36f) * scale
+            val r = (MICRO_ICON_PX * 0.37f) * scale
 
             if (highlightGlow) {
                 val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(95, 251, 191, 36)
+                    color = Color.argb(90, 250, 204, 21)
                 }
                 canvas.drawCircle(c, c, r * 1.24f, glow)
             }
 
             val ballPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = LinearGradient(
-                    c - r, c - r, c + r, c + r,
+                    c - r * 0.7f, c - r * 0.7f, c + r * 0.8f, c + r * 0.8f,
                     Color.WHITE,
-                    Color.parseColor("#FFCBD5E1"),
+                    Color.parseColor("#FFE2E8F0"),
                     Shader.TileMode.CLAMP
                 )
             }
             canvas.drawCircle(c, c, r, ballPaint)
 
-            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = 2.0f
-                color = Color.parseColor("#FF0F172A")
+            val clipCircle = Path().apply {
+                addCircle(c, c, r, Path.Direction.CW)
             }
-            canvas.drawCircle(c, c, r, borderPaint)
-
-            canvas.save()
-            canvas.rotate(angleDeg, c, c)
-
+            val seamColor = Color.parseColor("#FF0F172A")
             val darkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#FF0F172A")
+                color = seamColor
                 style = Paint.Style.FILL
             }
-            val pr = r * 0.42f
-            val pent = Path()
+            val spokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = seamColor
+                strokeWidth = 1.6f
+                strokeCap = Paint.Cap.ROUND
+            }
+
+            canvas.save()
+            canvas.clipPath(clipCircle)
+            canvas.rotate(angleDeg, c, c)
+
+            // Center pentagon
+            val pr = r * 0.37f
+            val centerPent = Path()
             for (i in 0 until 5) {
                 val rad = Math.toRadians((i * 72.0) - 90.0)
                 val px = c + (pr * cos(rad)).toFloat()
                 val py = c + (pr * sin(rad)).toFloat()
-                if (i == 0) pent.moveTo(px, py) else pent.lineTo(px, py)
+                if (i == 0) centerPent.moveTo(px, py) else centerPent.lineTo(px, py)
             }
-            pent.close()
-            canvas.drawPath(pent, darkPaint)
+            centerPent.close()
+            canvas.drawPath(centerPent, darkPaint)
 
-            val spokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#FF0F172A")
-                strokeWidth = 1.9f
-                strokeCap = Paint.Cap.ROUND
-            }
+            // 5 symmetrical spokes + outer perimeter pentagon triangles
             for (i in 0 until 5) {
-                val rad = Math.toRadians((i * 72.0) - 90.0)
-                val x1 = c + (pr * 0.92f * cos(rad)).toFloat()
-                val y1 = c + (pr * 0.92f * sin(rad)).toFloat()
-                val x2 = c + (r * 0.96f * cos(rad)).toFloat()
-                val y2 = c + (r * 0.96f * sin(rad)).toFloat()
+                val angle = (i * 72.0) - 90.0
+                val rad = Math.toRadians(angle)
+                val x1 = c + (pr * 0.90f * cos(rad)).toFloat()
+                val y1 = c + (pr * 0.90f * sin(rad)).toFloat()
+                val x2 = c + (r * 0.76f * cos(rad)).toFloat()
+                val y2 = c + (r * 0.76f * sin(rad)).toFloat()
                 canvas.drawLine(x1, y1, x2, y2, spokePaint)
+
+                val radLeft = Math.toRadians(angle - 20.0)
+                val radRight = Math.toRadians(angle + 20.0)
+                val outerPatch = Path().apply {
+                    moveTo(c + (r * 0.72f * cos(rad)).toFloat(), c + (r * 0.72f * sin(rad)).toFloat())
+                    lineTo(c + (r * 1.06f * cos(radLeft)).toFloat(), c + (r * 1.06f * sin(radLeft)).toFloat())
+                    lineTo(c + (r * 1.06f * cos(radRight)).toFloat(), c + (r * 1.06f * sin(radRight)).toFloat())
+                    close()
+                }
+                canvas.drawPath(outerPatch, darkPaint)
             }
 
             canvas.restore()
+
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 1.8f
+                color = seamColor
+            }
+            canvas.drawCircle(c, c, r, borderPaint)
+
             bmp
         }
     }

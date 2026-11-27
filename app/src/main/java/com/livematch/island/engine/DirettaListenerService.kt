@@ -282,8 +282,8 @@ class DirettaListenerService : NotificationListenerService() {
         if (anyChanged) {
             MatchIslandForegroundService.syncNow(
                 context = applicationContext,
-                forceFloat = anyGoalHighlight,
-                isCriticalEvent = anyCritical,
+                forceFloat = anyGoalHighlight || anyCritical,
+                isCriticalEvent = anyCritical || anyGoalHighlight,
                 forceNotify = anyGoalHighlight || anyCritical
             )
         }

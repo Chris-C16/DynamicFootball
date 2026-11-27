@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.livematch.island.AppPreferences
+import com.livematch.island.PillDisplayMode
 import com.livematch.island.TargetFps
 import com.livematch.island.crests.TeamCrestRepository
 import com.livematch.island.engine.DirettaListenerService
@@ -88,6 +89,7 @@ fun SettingsDiagnosticsSheet(
     val targetFps by AppPreferences.targetFps.collectAsState()
     val silenceDuplicate by AppPreferences.silenceDuplicate.collectAsState()
     val rightNoCrest by AppPreferences.rightSideNoCrestFallback.collectAsState()
+    val pillDisplayMode by AppPreferences.pillDisplayMode.collectAsState()
     val goalHighlightSecs by AppPreferences.goalHighlightSeconds.collectAsState()
     val shaderStatus by LiquidGlassDiagnostics.shaderStatus.collectAsState()
     val shaderSafeMode by AppPreferences.shaderSafeMode.collectAsState()
@@ -112,7 +114,7 @@ fun SettingsDiagnosticsSheet(
         }
     }
 
-    val formattedJsonPreview = remember(liveJsonPreview, activeMatches, rightNoCrest) {
+    val formattedJsonPreview = remember(liveJsonPreview, activeMatches, rightNoCrest, pillDisplayMode) {
         val raw = liveJsonPreview.ifBlank {
             val active = MatchStateRepository.getActiveMatch()
             if (active != null) {
@@ -122,7 +124,8 @@ fun SettingsDiagnosticsSheet(
                     nowMs = now,
                     rightSideNoCrestFallback = rightNoCrest,
                     enableFloat = active.isGoalHighlightActive(now),
-                    totalMatchCount = activeMatches.size
+                    totalMatchCount = activeMatches.size,
+                    pillDisplayMode = pillDisplayMode
                 ).jsonString
             } else {
                 ""
@@ -229,6 +232,75 @@ fun SettingsDiagnosticsSheet(
                         .clickable { AppPreferences.clearLastCrash(context) }
                         .padding(12.dp)
                 )
+            }
+
+            Spacer(Modifier.height(18.dp))
+            SectionTitle("STILE PILLOLA CHIUSA (HYPEROS 3)", font)
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    Triple(
+                        PillDisplayMode.CRESTS_AND_SCORE,
+                        "Stemmi + Gol",
+                        "[Stemma] 2  |  1 [Stemma]"
+                    ),
+                    Triple(
+                        PillDisplayMode.TEXT_TEAMS_AND_SCORE,
+                        "Sigle + Gol",
+                        "NAP 2  |  1 MIL (100% HyperOS)"
+                    )
+                ).forEach { (mode, title, subtitle) ->
+                    val selected = pillDisplayMode == mode
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                if (selected) Color(0xFF2563EB).copy(alpha = 0.34f)
+                                else Color.White.copy(alpha = 0.06f)
+                            )
+                            .border(
+                                if (selected) 1.2.dp else 0.8.dp,
+                                if (selected) Color(0xFF60A5FA) else Color.White.copy(alpha = 0.16f),
+                                RoundedCornerShape(16.dp)
+                            )
+                            .clickable {
+                                AppPreferences.setPillDisplayMode(context, mode)
+                                MatchIslandForegroundService.syncNow(
+                                    context = context,
+                                    forceFloat = false,
+                                    isCriticalEvent = true,
+                                    forceNotify = true
+                                )
+                                Toast.makeText(
+                                    context,
+                                    "Stile pillola aggiornato: $title",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = if (selected) "✓ $title" else title,
+                            fontFamily = font,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp,
+                            color = Color.White
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = subtitle,
+                            fontFamily = font,
+                            fontSize = 10.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = if (selected) Color(0xFFBAE6FD) else Color(0xFF94A3B8)
+                        )
+                    }
+                }
             }
 
             Spacer(Modifier.height(18.dp))

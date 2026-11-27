@@ -5,6 +5,7 @@ import com.livematch.island.model.LiveMatch
 import com.livematch.island.model.MatchEventType
 import com.livematch.island.model.MatchPeriod
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -370,5 +371,18 @@ class DirettaNotificationParserTest {
         assertEquals(MatchEventType.SUBSTITUTION, sub.eventType)
         assertEquals("Champions League", sub.competitionName)
         assertEquals("Ottavi", sub.matchdayOrRound)
+    }
+
+    @Test
+    fun `never leaks yellow card text into a GOAL scorer detail`() {
+        val mixedGoal = DirettaNotificationParser.parseNotification(
+            title = "GOL! Napoli 2 - 1 Milan",
+            text = "74' Ammonito Barella",
+            existingMatches = listOf(existingMatch(home = "Napoli", away = "Milan", homeScore = 1, awayScore = 1))
+        ).first()
+        assertEquals(MatchEventType.GOAL, mixedGoal.eventType)
+        assertFalse(mixedGoal.scorerOrDetail.contains("Ammonit", ignoreCase = true))
+        assertFalse(mixedGoal.scorerOrDetail.contains("Barella", ignoreCase = true))
+        assertEquals("Gol Napoli", mixedGoal.scorerOrDetail)
     }
 }

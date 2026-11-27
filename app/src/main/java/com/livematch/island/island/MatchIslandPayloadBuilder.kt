@@ -1,5 +1,6 @@
 package com.livematch.island.island
 
+import com.livematch.island.PillDisplayMode
 import com.livematch.island.engine.MatchClock
 import com.livematch.island.model.EventSide
 import com.livematch.island.model.LiveMatch
@@ -26,14 +27,14 @@ object MatchIslandPayloadBuilder {
     const val EXTRA_FOCUS_RV = "miui.focus.rv"
     const val PIC_HOME_KEY = "miui.focus.pic_home"
     const val PIC_AWAY_KEY = "miui.focus.pic_away"
-    const val PIC_SMALL_KEY = "miui.focus.pic_small"
 
     fun buildPayload(
         match: LiveMatch,
         nowMs: Long,
         rightSideNoCrestFallback: Boolean,
         enableFloat: Boolean,
-        totalMatchCount: Int = 1
+        totalMatchCount: Int = 1,
+        pillDisplayMode: PillDisplayMode = PillDisplayMode.CRESTS_AND_SCORE
     ): IslandPayloadResult {
         val clock = MatchClock.computeDisplay(match, nowMs)
         val minuteText = clock.label
@@ -50,75 +51,97 @@ object MatchIslandPayloadBuilder {
             else -> match.homeColorHex
         }
 
-        // Durante i 6s di alert gol mostra "GOL! <punteggio>", poi ripristina il numero gol pulito
-        val leftTitle = if (homeHighlight) "GOL! ${match.homeScore}" else match.homeScore.toString()
-        val rightTitle = when {
-            rightSideNoCrestFallback && awayHighlight -> "GOL! ${match.awayScore} • $minuteText"
-            rightSideNoCrestFallback -> "${match.awayScore} • $minuteText"
-            awayHighlight -> "GOL! ${match.awayScore}"
-            else -> match.awayScore.toString()
+        val leftTitle = when (pillDisplayMode) {
+            PillDisplayMode.CRESTS_AND_SCORE -> {
+                if (homeHighlight) "GOL! ${match.homeScore}" else match.homeScore.toString()
+            }
+            PillDisplayMode.TEXT_TEAMS_AND_SCORE -> {
+                if (homeHighlight) "GOL! ${match.homeScore}" else "${match.homeCode} ${match.homeScore}"
+            }
         }
 
-        // In stato normale smallIslandArea mostra i due mini-stemmi affiancati; al gol evidenzia la squadra che segna
+        val rightTitle = when {
+            rightSideNoCrestFallback && awayHighlight -> "${match.awayScore} GOL! • $minuteText"
+            rightSideNoCrestFallback -> "${match.awayScore} • $minuteText"
+            pillDisplayMode == PillDisplayMode.CRESTS_AND_SCORE -> {
+                if (awayHighlight) "${match.awayScore} GOL!" else match.awayScore.toString()
+            }
+            else -> {
+                if (awayHighlight) "${match.awayScore} GOL!" else "${match.awayScore} ${match.awayCode}"
+            }
+        }
+
         val smallIslandPicKey = when {
             awayHighlight -> PIC_AWAY_KEY
             homeHighlight -> PIC_HOME_KEY
-            else -> PIC_SMALL_KEY
+            match.lastGoalSide == EventSide.AWAY -> PIC_AWAY_KEY
+            else -> PIC_HOME_KEY
         }
 
+        val ticker = "${match.homeCode} ${match.homeScore}-${match.awayScore} ${match.awayCode}"
         val aodTitle = "${match.homeTeam} ${match.homeScore} - ${match.awayScore} ${match.awayTeam}"
-        val ticker = if (isGoalHighlight) {
-            "GOL! $aodTitle • ${match.latestEventSummary()}"
-        } else {
-            "$aodTitle • $minuteText"
-        }
 
-        val leftNode = JSONObject().apply {
-            put("type", 1)
-            put(
-                "picInfo",
-                JSONObject().apply {
-                    put("type", 1)
-                    put("pic", PIC_HOME_KEY)
-                }
-            )
-            put(
-                "textInfo",
-                JSONObject().apply {
-                    put("title", leftTitle)
-                    put("showHighlightColor", homeHighlight)
-                }
-            )
-        }
-
-        val rightNode = if (rightSideNoCrestFallback) {
-            JSONObject().apply {
-                put("type", 2)
-                put(
-                    "textInfo",
-                    JSONObject().apply {
-                        put("title", rightTitle)
-                        put("showHighlightColor", awayHighlight)
-                    }
-                )
-            }
-        } else {
-            JSONObject().apply {
+        val leftNode = when (pillDisplayMode) {
+            PillDisplayMode.CRESTS_AND_SCORE -> JSONObject().apply {
                 put("type", 1)
                 put(
                     "picInfo",
                     JSONObject().apply {
                         put("type", 1)
-                        put("pic", PIC_AWAY_KEY)
+                        put("pic", PIC_HOME_KEY)
                     }
                 )
                 put(
                     "textInfo",
                     JSONObject().apply {
-                        put("title", rightTitle)
-                        put("showHighlightColor", awayHighlight)
+                        put("title", leftTitle)
+                        put("showHighlightColor", homeHighlight)
                     }
                 )
+            }
+            PillDisplayMode.TEXT_TEAMS_AND_SCORE -> JSONObject().apply {
+                put("type", 2)
+                put(
+                    "textInfo",
+                    JSONObject().apply {
+                        put("title", leftTitle)
+                        put("showHighlightColor", homeHighlight)
+                    }
+                )
+            }
+        }
+
+        val rightNode = when {
+            rightSideNoCrestFallback || pillDisplayMode == PillDisplayMode.TEXT_TEAMS_AND_SCORE -> {
+                JSONObject().apply {
+                    put("type", 2)
+                    put(
+                        "textInfo",
+                        JSONObject().apply {
+                            put("title", rightTitle)
+                            put("showHighlightColor", awayHighlight)
+                        }
+                    )
+                }
+            }
+            else -> {
+                JSONObject().apply {
+                    put("type", 1)
+                    put(
+                        "picInfo",
+                        JSONObject().apply {
+                            put("type", 1)
+                            put("pic", PIC_AWAY_KEY)
+                        }
+                    )
+                    put(
+                        "textInfo",
+                        JSONObject().apply {
+                            put("title", rightTitle)
+                            put("showHighlightColor", awayHighlight)
+                        }
+                    )
+                }
             }
         }
 
@@ -129,16 +152,30 @@ object MatchIslandPayloadBuilder {
 
         val smallIslandArea = JSONObject().apply {
             put(
-                "picInfo",
+                "combinePicInfo",
                 JSONObject().apply {
-                    put("type", 1)
-                    put("pic", smallIslandPicKey)
+                    put(
+                        "picInfo",
+                        JSONObject().apply {
+                            put("type", 1)
+                            put("pic", smallIslandPicKey)
+                        }
+                    )
+                }
+            )
+            put(
+                "textInfo",
+                JSONObject().apply {
+                    put("title", "${match.homeScore}-${match.awayScore}")
+                    put("showHighlightColor", isGoalHighlight)
                 }
             )
         }
 
         val paramIsland = JSONObject().apply {
             put("islandProperty", 1)
+            put("islandOrder", 1)
+            put("islandTimeout", 0)
             put("highlightColor", highlightColorHex)
             put("bigIslandArea", bigIslandArea)
             put("smallIslandArea", smallIslandArea)
@@ -146,12 +183,13 @@ object MatchIslandPayloadBuilder {
 
         val paramV2 = JSONObject().apply {
             put("protocol", 1)
-            put("business", "sport")
-            put("islandFirstFloat", floatActive)
-            put("enableFloat", floatActive)
-            put("updatable", true)
+            put("business", "livematch_football")
             put("ticker", ticker)
             put("aodTitle", aodTitle)
+            put("islandFirstFloat", floatActive)
+            put("enableFloat", floatActive)
+            put("isShowNotification", true)
+            put("updatable", true)
             put("param_island", paramIsland)
         }
 
@@ -165,6 +203,7 @@ object MatchIslandPayloadBuilder {
             minuteText,
             homeHighlight.toString(),
             awayHighlight.toString(),
+            pillDisplayMode.id,
             rightSideNoCrestFallback.toString(),
             floatActive.toString(),
             (totalMatchCount >= 2).toString(),

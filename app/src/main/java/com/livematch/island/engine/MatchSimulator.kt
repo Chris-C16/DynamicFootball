@@ -317,7 +317,7 @@ object MatchSimulator {
 
             MatchIslandForegroundService.syncNow(
                 context = appCtx,
-                forceFloat = anyGoal,
+                forceFloat = anyGoal || anyCritical,
                 isCriticalEvent = anyCritical || anyGoal,
                 forceNotify = true
             )

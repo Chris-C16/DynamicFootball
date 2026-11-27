@@ -247,11 +247,12 @@ object DirettaNotificationParser {
 
         val eventType = when {
             isVarDisallowed -> MatchEventType.VAR_DISALLOWED
+            scoreIncreased -> MatchEventType.GOAL
             isDoubleYellow -> MatchEventType.DOUBLE_YELLOW
             isRedCard -> MatchEventType.RED_CARD
-            isYellowCard -> MatchEventType.YELLOW_CARD
-            isSubstitution -> MatchEventType.SUBSTITUTION
-            hasGoalKeyword || scoreIncreased || (bracketSide != EventSide.NEUTRAL && !isFullTime && !isHalfTime && !isPenalties) -> MatchEventType.GOAL
+            isYellowCard && !hasGoalKeyword -> MatchEventType.YELLOW_CARD
+            isSubstitution && !hasGoalKeyword -> MatchEventType.SUBSTITUTION
+            hasGoalKeyword || (bracketSide != EventSide.NEUTRAL && !isFullTime && !isHalfTime && !isPenalties) -> MatchEventType.GOAL
             isFullTime -> MatchEventType.FULLTIME
             isPenalties -> MatchEventType.PENALTIES
             isHalfTime -> MatchEventType.HALFTIME
@@ -630,9 +631,15 @@ object DirettaNotificationParser {
             EventSide.NEUTRAL -> ""
         }
 
+        val looksLikeCardOrFoul = Regex(
+            """\b(?:ammonit[oa]|ammonizione|giallo|yellow|fallo|foul|espuls[oa]|espulsione|rosso|red\s+card|booked|sostituz\w*|cambio|substitution)\b""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(candidateSource)
+
         return when (eventType) {
             MatchEventType.GOAL -> {
-                val base = if (cleaned.length >= 2) cleaned else if (sideTeam.isNotBlank()) "Gol $sideTeam" else "Gol!"
+                val validScorer = !looksLikeCardOrFoul && cleaned.length >= 2
+                val base = if (validScorer) cleaned else if (sideTeam.isNotBlank()) "Gol $sideTeam" else "Gol!"
                 val suffix = when {
                     hasOwnGoalTag && !base.contains("autogol", true) && !base.contains("own", true) -> " (Aut.)"
                     hasPenaltyTag && !base.contains("rig", true) && !base.contains("pen", true) -> " (Rig.)"

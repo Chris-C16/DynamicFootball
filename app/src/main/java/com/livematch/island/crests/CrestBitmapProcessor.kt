@@ -15,6 +15,7 @@ object CrestBitmapProcessor {
 
     const val CREST_SIZE_PX = 112
     const val ISLAND_ICON_SIZE_PX = 96
+    const val FOCUS_PICS_SIZE_PX = 64
 
     fun normalizeCrestBitmap(source: Bitmap, targetSizePx: Int = CREST_SIZE_PX): Bitmap {
         val out = Bitmap.createBitmap(targetSizePx, targetSizePx, Bitmap.Config.ARGB_8888)
@@ -44,6 +45,16 @@ object CrestBitmapProcessor {
             return source
         }
         return normalizeCrestBitmap(source, ISLAND_ICON_SIZE_PX)
+    }
+
+    fun scaleForFocusPicsIcon(source: Bitmap): Bitmap {
+        if (source.width == FOCUS_PICS_SIZE_PX &&
+            source.height == FOCUS_PICS_SIZE_PX &&
+            source.config == Bitmap.Config.ARGB_8888
+        ) {
+            return source
+        }
+        return normalizeCrestBitmap(source, FOCUS_PICS_SIZE_PX)
     }
 
     fun buildDualSmallIslandBitmap(

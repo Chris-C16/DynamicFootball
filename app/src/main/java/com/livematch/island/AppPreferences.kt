@@ -25,6 +25,17 @@ enum class TargetFps(val fps: Int, val label: String) {
     }
 }
 
+enum class PillDisplayMode(val id: String, val label: String) {
+    CRESTS_AND_SCORE("crests_and_score", "Stemmi + Gol"),
+    TEXT_TEAMS_AND_SCORE("text_teams_and_score", "Sigle + Gol");
+
+    companion object {
+        fun fromId(id: String?): PillDisplayMode {
+            return entries.firstOrNull { it.id == id } ?: CRESTS_AND_SCORE
+        }
+    }
+}
+
 object AppPreferences {
     private const val PREFS_NAME = "livematch_island_prefs"
     private const val KEY_SOURCE_PACKAGE = "source_package_filter"
@@ -39,6 +50,7 @@ object AppPreferences {
     private const val KEY_SHADER_PENDING_FRAME = "shader_pending_frame"
     private const val KEY_FAVORITE_TEAMS_JSON = "favorite_teams_json"
     private const val KEY_ONLY_FAVORITES_FILTER = "only_favorites_filter"
+    private const val KEY_PILL_DISPLAY_MODE = "pill_display_mode"
 
     const val DEFAULT_GOAL_HIGHLIGHT_SECONDS = 6
     const val MIN_GOAL_HIGHLIGHT_SECONDS = 3
@@ -65,6 +77,7 @@ object AppPreferences {
     val lastIslandJsonPreview = MutableStateFlow("")
     val favoriteTeams = MutableStateFlow<List<String>>(emptyList())
     val onlyFavoriteTeamsFilter = MutableStateFlow(false)
+    val pillDisplayMode = MutableStateFlow(PillDisplayMode.CRESTS_AND_SCORE)
 
     private fun safeString(sp: SharedPreferences, key: String, fallback: String): String {
         return try {
@@ -107,6 +120,7 @@ object AppPreferences {
         lastUncaughtCrash.value = safeString(sp, KEY_LAST_CRASH, "")
         onlyFavoriteTeamsFilter.value = safeBoolean(sp, KEY_ONLY_FAVORITES_FILTER, false)
         favoriteTeams.value = decodeTeamsList(safeString(sp, KEY_FAVORITE_TEAMS_JSON, "[]"))
+        pillDisplayMode.value = PillDisplayMode.fromId(safeString(sp, KEY_PILL_DISPLAY_MODE, PillDisplayMode.CRESTS_AND_SCORE.id))
 
         val wasPending = safeBoolean(sp, KEY_SHADER_PENDING_FRAME, false)
         val savedSafeMode = safeBoolean(sp, KEY_SHADER_SAFE_MODE, false)
@@ -237,6 +251,12 @@ object AppPreferences {
         init(context)
         rightSideNoCrestFallback.value = enabled
         prefs?.edit()?.putBoolean(KEY_RIGHT_NO_CREST_FALLBACK, enabled)?.apply()
+    }
+
+    fun setPillDisplayMode(context: Context, mode: PillDisplayMode) {
+        init(context)
+        pillDisplayMode.value = mode
+        prefs?.edit()?.putString(KEY_PILL_DISPLAY_MODE, mode.id)?.apply()
     }
 
     fun setGoalHighlightSeconds(context: Context, seconds: Int) {

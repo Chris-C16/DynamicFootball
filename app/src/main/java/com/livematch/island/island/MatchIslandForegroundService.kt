@@ -96,7 +96,7 @@ class MatchIslandForegroundService : Service() {
     private val highlightResetRunnable = Runnable {
         val active = MatchStateRepository.getActiveMatch() ?: return@Runnable
         MatchStateRepository.clearGoalHighlight(active.id)
-        performSync(forceFloat = false, isCriticalEvent = true, forceNotify = true)
+        performSync(forceFloat = false, isCriticalEvent = false, forceNotify = true)
     }
 
     private val fullTimeCleanupRunnable = Runnable {
@@ -212,12 +212,9 @@ class MatchIslandForegroundService : Service() {
             return
         }
 
-        if (!isScreenInteractive() && !isCriticalEvent) {
+        if (!isScreenInteractive() && !isCriticalEvent && !forceNotify) {
             return
         }
-
-        val highlightActive = active.isGoalHighlightActive(now)
-        val effectiveFloat = forceFloat || highlightActive
 
         syncJob?.cancel()
         syncJob = serviceScope.launch {
@@ -232,11 +229,12 @@ class MatchIslandForegroundService : Service() {
             val refreshedActive = MatchStateRepository.getActiveMatch() ?: return@launch
             val count = MatchStateRepository.getSnapshotMatches().size
             val ts = System.currentTimeMillis()
-            val floatNow = effectiveFloat && refreshedActive.isGoalHighlightActive(ts)
+            val floatNow = forceFloat || refreshedActive.isGoalHighlightActive(ts)
             notifier.notifyIfChanged(
                 match = refreshedActive,
                 totalMatchCount = count,
                 enableFloat = floatNow,
+                isKeyEvent = isCriticalEvent || floatNow,
                 force = forceNotify || floatNow,
                 nowMs = ts
             )

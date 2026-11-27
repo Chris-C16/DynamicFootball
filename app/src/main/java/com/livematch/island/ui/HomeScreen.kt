@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.livematch.island.AppPreferences
+import com.livematch.island.PillDisplayMode
 import com.livematch.island.crests.TeamCrestRepository
 import com.livematch.island.engine.ClockDisplay
 import com.livematch.island.engine.DirettaListenerService
@@ -90,6 +91,7 @@ fun HomeScreen(
 
     val serviceConnected by DirettaListenerService.isServiceConnected.collectAsState()
     val rightNoCrestFallback by AppPreferences.rightSideNoCrestFallback.collectAsState()
+    val pillDisplayMode by AppPreferences.pillDisplayMode.collectAsState()
     val shaderStatus by LiquidGlassDiagnostics.shaderStatus.collectAsState()
     val shaderSafeMode by AppPreferences.shaderSafeMode.collectAsState()
     val shaderFailed = shaderSafeMode ||
@@ -243,6 +245,7 @@ fun HomeScreen(
                 match = activeMatch,
                 homeCrest = homeCrestBitmap,
                 awayCrest = awayCrestBitmap,
+                pillDisplayMode = pillDisplayMode,
                 rightNoCrestFallback = rightNoCrestFallback,
                 nowMs = nowMs,
                 font = font,
@@ -363,6 +366,7 @@ private fun ClosedPillPreview(
     match: LiveMatch?,
     homeCrest: Bitmap?,
     awayCrest: Bitmap?,
+    pillDisplayMode: PillDisplayMode,
     rightNoCrestFallback: Boolean,
     nowMs: Long,
     font: FontFamily,
@@ -372,6 +376,10 @@ private fun ClosedPillPreview(
     val homeHl = isHighlight && match?.goalHighlightSide == EventSide.HOME
     val awayHl = isHighlight && match?.goalHighlightSide == EventSide.AWAY
     val clockLabel = if (match != null) MatchClock.computeDisplay(match, nowMs).label else "74'"
+    val homeCode = match?.homeCode ?: "INT"
+    val awayCode = match?.awayCode ?: "MIL"
+    val homeScore = match?.homeScore ?: 2
+    val awayScore = match?.awayScore ?: 1
 
     val hlColorHex = when {
         awayHl -> match?.awayColorHex ?: "#22C55E"
@@ -400,19 +408,25 @@ private fun ClosedPillPreview(
             horizontalArrangement = Arrangement.Center,
             modifier = Modifier.fillMaxWidth()
         ) {
-            CrestImage(bitmap = homeCrest, size = 26.dp)
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = when {
-                    homeHl -> "GOL! ${match?.homeScore ?: 2}"
-                    match != null -> match.homeScore.toString()
-                    else -> "2"
-                },
-                fontFamily = font,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 15.5.sp,
-                color = if (homeHl) parsedHlColor else Color.White
-            )
+            if (pillDisplayMode == PillDisplayMode.CRESTS_AND_SCORE) {
+                CrestImage(bitmap = homeCrest, size = 26.dp)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (homeHl) "GOL! $homeScore" else homeScore.toString(),
+                    fontFamily = font,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 15.5.sp,
+                    color = if (homeHl) parsedHlColor else Color.White
+                )
+            } else {
+                Text(
+                    text = if (homeHl) "GOL! $homeScore" else "$homeCode $homeScore",
+                    fontFamily = font,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 15.sp,
+                    color = if (homeHl) parsedHlColor else Color.White
+                )
+            }
 
             Spacer(Modifier.width(14.dp))
 
@@ -429,9 +443,9 @@ private fun ClosedPillPreview(
 
             if (rightNoCrestFallback) {
                 val rightText = if (awayHl) {
-                    "GOL! ${match?.awayScore ?: 1} • $clockLabel"
+                    "$awayScore GOL! • $clockLabel"
                 } else {
-                    "${match?.awayScore ?: 1} • $clockLabel"
+                    "$awayScore • $clockLabel"
                 }
                 Text(
                     text = rightText,
@@ -440,13 +454,17 @@ private fun ClosedPillPreview(
                     fontSize = 15.sp,
                     color = if (awayHl) parsedHlColor else Color.White
                 )
+            } else if (pillDisplayMode == PillDisplayMode.TEXT_TEAMS_AND_SCORE) {
+                Text(
+                    text = if (awayHl) "$awayScore GOL!" else "$awayScore $awayCode",
+                    fontFamily = font,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 15.sp,
+                    color = if (awayHl) parsedHlColor else Color.White
+                )
             } else {
                 Text(
-                    text = when {
-                        awayHl -> "GOL! ${match?.awayScore ?: 1}"
-                        match != null -> match.awayScore.toString()
-                        else -> "1"
-                    },
+                    text = if (awayHl) "$awayScore GOL!" else awayScore.toString(),
                     fontFamily = font,
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 15.5.sp,

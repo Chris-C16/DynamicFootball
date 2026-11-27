@@ -121,6 +121,12 @@ object MatchStateRepository {
                 existing?.competitionAccentHex ?: LeagueStandingsRepository.accentForCompetition(nextCompName)
             }
 
+            val cleanDetail = if (parsed.eventType == MatchEventType.GOAL) {
+                sanitizeGoalDescription(parsed.scorerOrDetail, parsed.homeTeam, parsed.awayTeam, parsed.eventSide)
+            } else {
+                parsed.scorerOrDetail
+            }
+
             if (existing == null) {
                 val initTimeline = listOf(
                     MatchEvent(
@@ -128,7 +134,7 @@ object MatchStateRepository {
                         type = parsed.eventType,
                         side = parsed.eventSide,
                         minuteDisplay = minuteLabel,
-                        description = parsed.scorerOrDetail,
+                        description = cleanDetail,
                         timestampMs = nowMs
                     )
                 )
@@ -180,7 +186,12 @@ object MatchStateRepository {
             if (sameScore && withinEnrichmentWindow &&
                 (parsed.eventType == MatchEventType.GOAL || parsed.eventType == MatchEventType.SCORE_UPDATE)
             ) {
-                val incomingDetail = parsed.scorerOrDetail.trim()
+                val incomingDetail = sanitizeGoalDescription(
+                    raw = parsed.scorerOrDetail,
+                    homeTeam = existing.homeTeam,
+                    awayTeam = existing.awayTeam,
+                    side = parsed.eventSide
+                )
                 val oldDesc = lastGoalEvent!!.description
                 val isGenericOld = oldDesc.startsWith("Gol", ignoreCase = true) || oldDesc == "Aggiornamento live"
                 val isGenericNew = incomingDetail.startsWith("Gol ", ignoreCase = true) ||
@@ -188,6 +199,7 @@ object MatchStateRepository {
 
                 val shouldEnrich = incomingDetail.isNotBlank() &&
                     !isGenericNew &&
+                    !containsCardOrFoulKeyword(parsed.scorerOrDetail) &&
                     !oldDesc.contains(incomingDetail, ignoreCase = true) &&
                     (isGenericOld || incomingDetail.length > oldDesc.length)
 
@@ -286,7 +298,7 @@ object MatchStateRepository {
             val updatedTimeline = if (shouldAddTimelineEvent) {
                 val duplicateTop = existing.timeline.firstOrNull()?.let { top ->
                     top.type == parsed.eventType &&
-                        top.description == parsed.scorerOrDetail &&
+                        top.description == cleanDetail &&
                         (nowMs - top.timestampMs) < GOAL_ENRICHMENT_WINDOW_MS
                 } ?: false
                 if (duplicateTop) {
@@ -297,7 +309,7 @@ object MatchStateRepository {
                         type = parsed.eventType,
                         side = parsed.eventSide,
                         minuteDisplay = minuteLabel,
-                        description = parsed.scorerOrDetail,
+                        description = cleanDetail,
                         timestampMs = nowMs
                     )
                     (listOf(ev) + existing.timeline).take(MAX_TIMELINE_EVENTS)
@@ -308,14 +320,14 @@ object MatchStateRepository {
 
             val nextHighlightSide = when {
                 newGoalTriggered -> parsed.eventSide
-                parsed.eventType == MatchEventType.FULLTIME ||
-                    parsed.eventType == MatchEventType.HALFTIME -> null
+                parsed.eventType != MatchEventType.GOAL &&
+                    parsed.eventType != MatchEventType.SCORE_UPDATE -> null
                 else -> existing.goalHighlightSide
             }
             val nextHighlightUntil = when {
                 newGoalTriggered -> nowMs + goalHighlightDurationMs
-                parsed.eventType == MatchEventType.FULLTIME ||
-                    parsed.eventType == MatchEventType.HALFTIME -> 0L
+                parsed.eventType != MatchEventType.GOAL &&
+                    parsed.eventType != MatchEventType.SCORE_UPDATE -> 0L
                 else -> existing.goalHighlightUntilMs
             }
 
@@ -696,5 +708,31 @@ object MatchStateRepository {
             )
         }
         return list to activeId
+    }
+
+    private fun containsCardOrFoulKeyword(raw: String): Boolean {
+        if (raw.isBlank()) return false
+        return Regex(
+            """\b(?:ammonit[oa]|ammonizione|giallo|yellow|fallo|foul|espuls[oa]|espulsione|rosso|red\s+card|booked|sostituz\w*|cambio|substitution)\b""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(raw)
+    }
+
+    private fun sanitizeGoalDescription(
+        raw: String,
+        homeTeam: String,
+        awayTeam: String,
+        side: EventSide
+    ): String {
+        val trimmed = raw.trim()
+        val sideTeam = when (side) {
+            EventSide.HOME -> homeTeam.trim()
+            EventSide.AWAY -> awayTeam.trim()
+            EventSide.NEUTRAL -> ""
+        }
+        if (trimmed.isBlank() || containsCardOrFoulKeyword(trimmed)) {
+            return if (sideTeam.isNotBlank()) "Gol $sideTeam" else "Gol!"
+        }
+        return trimmed
     }
 }

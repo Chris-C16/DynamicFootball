@@ -183,4 +183,29 @@ class MatchStateRepositoryTest {
         val advanced = MatchStateRepository.advanceMatchClockForSimulation(favIngest.match.id, 5, nowMs = t0 + 3000L)
         assertEquals(27, advanced?.anchorMinute)
     }
+
+    @Test
+    fun `clears active goal highlight when subsequent yellow card event arrives`() {
+        val t0 = 8_000_000L
+        val kickoff = DirettaNotificationParser.parseNotification("Napoli 0 - 0 Milan", "1' Calcio d'inizio").first()
+        MatchStateRepository.ingestParsedUpdate(kickoff, nowMs = t0)
+
+        val goal = DirettaNotificationParser.parseNotification(
+            title = "GOL! Napoli 2 - 1 Milan",
+            text = "74' Osimhen",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).first()
+        val goalRes = MatchStateRepository.ingestParsedUpdate(goal, nowMs = t0 + 10_000L, goalHighlightDurationMs = 6000L)
+        assertTrue(goalRes.match.isGoalHighlightActive(t0 + 11_000L))
+
+        val yellowWithin6s = DirettaNotificationParser.parseNotification(
+            title = "Napoli 2 - 1 Milan",
+            text = "🟨 74' Ammonizione Barella (Milan)",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).first()
+        val cardRes = MatchStateRepository.ingestParsedUpdate(yellowWithin6s, nowMs = t0 + 11_000L, goalHighlightDurationMs = 6000L)
+        assertFalse(cardRes.match.isGoalHighlightActive(t0 + 11_500L))
+        assertEquals(null, cardRes.match.goalHighlightSide)
+        assertEquals(0L, cardRes.match.goalHighlightUntilMs)
+    }
 }
