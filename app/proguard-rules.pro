@@ -1,0 +1,3 @@
+-keep class com.livematch.island.** { *; }
+-dontwarn android.view.View
+-dontwarn android.view.WindowManager$LayoutParams

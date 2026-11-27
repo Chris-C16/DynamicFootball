@@ -1,0 +1,263 @@
+package com.livematch.island
+
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.os.Build
+import android.os.Process
+import kotlinx.coroutines.flow.MutableStateFlow
+import java.io.PrintWriter
+import java.io.StringWriter
+import kotlin.system.exitProcess
+
+enum class TargetFps(val fps: Int, val label: String) {
+    FPS_30(30, "30 FPS"),
+    FPS_60(60, "60 FPS"),
+    FPS_120(120, "120 FPS");
+
+    companion object {
+        fun fromFps(value: Int): TargetFps {
+            return entries.firstOrNull { it.fps == value } ?: FPS_60
+        }
+    }
+}
+
+object AppPreferences {
+    private const val PREFS_NAME = "livematch_island_prefs"
+    private const val KEY_SOURCE_PACKAGE = "source_package_filter"
+    private const val KEY_TARGET_FPS = "target_fps"
+    private const val KEY_SILENCE_DUPLICATE = "silence_duplicate"
+    private const val KEY_RIGHT_NO_CREST_FALLBACK = "right_no_crest_fallback"
+    private const val KEY_GOAL_HIGHLIGHT_SECONDS = "goal_highlight_seconds"
+    private const val KEY_BATTERY_STEP_DONE = "battery_step_done"
+    private const val KEY_AUTOSTART_STEP_DONE = "autostart_step_done"
+    private const val KEY_LAST_CRASH = "last_uncaught_crash"
+    private const val KEY_SHADER_SAFE_MODE = "shader_safe_mode"
+    private const val KEY_SHADER_PENDING_FRAME = "shader_pending_frame"
+
+    const val DEFAULT_GOAL_HIGHLIGHT_SECONDS = 6
+    const val MIN_GOAL_HIGHLIGHT_SECONDS = 3
+    const val MAX_GOAL_HIGHLIGHT_SECONDS = 12
+
+    @Volatile
+    private var prefs: SharedPreferences? = null
+
+    @Volatile
+    private var crashHandlerInstalled = false
+
+    @Volatile
+    private var crashInProgress = false
+
+    val sourcePackageFilter = MutableStateFlow("")
+    val targetFps = MutableStateFlow(TargetFps.FPS_60)
+    val silenceDuplicate = MutableStateFlow(false)
+    val rightSideNoCrestFallback = MutableStateFlow(false)
+    val goalHighlightSeconds = MutableStateFlow(DEFAULT_GOAL_HIGHLIGHT_SECONDS)
+    val batteryStepDone = MutableStateFlow(false)
+    val autoStartStepDone = MutableStateFlow(false)
+    val lastUncaughtCrash = MutableStateFlow("")
+    val shaderSafeMode = MutableStateFlow(false)
+    val lastIslandJsonPreview = MutableStateFlow("")
+
+    private fun safeString(sp: SharedPreferences, key: String, fallback: String): String {
+        return try {
+            sp.getString(key, fallback) ?: fallback
+        } catch (_: Throwable) {
+            fallback
+        }
+    }
+
+    private fun safeBoolean(sp: SharedPreferences, key: String, fallback: Boolean): Boolean {
+        return try {
+            sp.getBoolean(key, fallback)
+        } catch (_: Throwable) {
+            fallback
+        }
+    }
+
+    private fun safeInt(sp: SharedPreferences, key: String, fallback: Int): Int {
+        return try {
+            sp.getInt(key, fallback)
+        } catch (_: Throwable) {
+            fallback
+        }
+    }
+
+    @Synchronized
+    fun init(context: Context) {
+        installCrashLogger(context)
+        if (prefs != null) return
+        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs = sp
+        sourcePackageFilter.value = safeString(sp, KEY_SOURCE_PACKAGE, "")
+        targetFps.value = TargetFps.fromFps(safeInt(sp, KEY_TARGET_FPS, TargetFps.FPS_60.fps))
+        silenceDuplicate.value = safeBoolean(sp, KEY_SILENCE_DUPLICATE, false)
+        rightSideNoCrestFallback.value = safeBoolean(sp, KEY_RIGHT_NO_CREST_FALLBACK, false)
+        goalHighlightSeconds.value = safeInt(sp, KEY_GOAL_HIGHLIGHT_SECONDS, DEFAULT_GOAL_HIGHLIGHT_SECONDS)
+            .coerceIn(MIN_GOAL_HIGHLIGHT_SECONDS, MAX_GOAL_HIGHLIGHT_SECONDS)
+        batteryStepDone.value = safeBoolean(sp, KEY_BATTERY_STEP_DONE, false)
+        autoStartStepDone.value = safeBoolean(sp, KEY_AUTOSTART_STEP_DONE, false)
+        lastUncaughtCrash.value = safeString(sp, KEY_LAST_CRASH, "")
+
+        val wasPending = safeBoolean(sp, KEY_SHADER_PENDING_FRAME, false)
+        val savedSafeMode = safeBoolean(sp, KEY_SHADER_SAFE_MODE, false)
+        if (wasPending) {
+            try {
+                sp.edit()
+                    .putBoolean(KEY_SHADER_PENDING_FRAME, false)
+                    .putBoolean(KEY_SHADER_SAFE_MODE, true)
+                    .commit()
+            } catch (_: Throwable) {
+            }
+            shaderSafeMode.value = true
+        } else {
+            shaderSafeMode.value = savedSafeMode
+        }
+    }
+
+    fun markShaderPendingFrameSync(context: Context, pending: Boolean) {
+        init(context)
+        try {
+            prefs?.edit()?.putBoolean(KEY_SHADER_PENDING_FRAME, pending)?.commit()
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun setShaderSafeMode(context: Context, enabled: Boolean) {
+        init(context)
+        shaderSafeMode.value = enabled
+        try {
+            prefs?.edit()
+                ?.putBoolean(KEY_SHADER_SAFE_MODE, enabled)
+                ?.putBoolean(KEY_SHADER_PENDING_FRAME, false)
+                ?.commit()
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun setSourcePackageFilter(context: Context, pkg: String) {
+        init(context)
+        val clean = pkg.trim()
+        sourcePackageFilter.value = clean
+        prefs?.edit()?.putString(KEY_SOURCE_PACKAGE, clean)?.apply()
+    }
+
+    fun setTargetFps(context: Context, fps: TargetFps) {
+        init(context)
+        targetFps.value = fps
+        prefs?.edit()?.putInt(KEY_TARGET_FPS, fps.fps)?.apply()
+    }
+
+    fun setSilenceDuplicate(context: Context, enabled: Boolean) {
+        init(context)
+        silenceDuplicate.value = enabled
+        prefs?.edit()?.putBoolean(KEY_SILENCE_DUPLICATE, enabled)?.apply()
+    }
+
+    fun setRightSideNoCrestFallback(context: Context, enabled: Boolean) {
+        init(context)
+        rightSideNoCrestFallback.value = enabled
+        prefs?.edit()?.putBoolean(KEY_RIGHT_NO_CREST_FALLBACK, enabled)?.apply()
+    }
+
+    fun setGoalHighlightSeconds(context: Context, seconds: Int) {
+        init(context)
+        val clamped = seconds.coerceIn(MIN_GOAL_HIGHLIGHT_SECONDS, MAX_GOAL_HIGHLIGHT_SECONDS)
+        goalHighlightSeconds.value = clamped
+        prefs?.edit()?.putInt(KEY_GOAL_HIGHLIGHT_SECONDS, clamped)?.apply()
+    }
+
+    fun markBatteryStepDone(context: Context, done: Boolean = true) {
+        init(context)
+        batteryStepDone.value = done
+        prefs?.edit()?.putBoolean(KEY_BATTERY_STEP_DONE, done)?.apply()
+    }
+
+    fun markAutoStartStepDone(context: Context, done: Boolean = true) {
+        init(context)
+        autoStartStepDone.value = done
+        prefs?.edit()?.putBoolean(KEY_AUTOSTART_STEP_DONE, done)?.apply()
+    }
+
+    fun updateIslandJsonPreview(json: String) {
+        lastIslandJsonPreview.value = json
+    }
+
+    fun clearLastCrash(context: Context) {
+        init(context)
+        lastUncaughtCrash.value = ""
+        prefs?.edit()?.remove(KEY_LAST_CRASH)?.apply()
+    }
+
+    fun installCrashLogger(context: Context) {
+        if (crashHandlerInstalled) return
+        val procName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                Application.getProcessName()
+            } catch (_: Throwable) {
+                ""
+            }
+        } else {
+            ""
+        }
+        if (procName.endsWith(":crash")) return
+
+        crashHandlerInstalled = true
+        val appCtx = context.applicationContext
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            if (crashInProgress) {
+                previous?.uncaughtException(thread, throwable)
+                return@setDefaultUncaughtExceptionHandler
+            }
+            crashInProgress = true
+
+            var launchedCrashUi = false
+            try {
+                val sw = StringWriter()
+                val pw = PrintWriter(sw)
+                throwable.printStackTrace(pw)
+                pw.flush()
+
+                val fullReport = buildString {
+                    append("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE} / SDK ${Build.VERSION.SDK_INT})\n")
+                    append("Thread: ${thread.name}\n\n")
+                    append(sw.toString().trim())
+                }
+
+                try {
+                    appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString(KEY_LAST_CRASH, fullReport.take(2400))
+                        .commit()
+                    lastUncaughtCrash.value = fullReport.take(2400)
+                } catch (_: Throwable) {
+                }
+
+                val reportIntent = Intent(appCtx, CrashReportActivity::class.java).apply {
+                    putExtra(CrashReportActivity.EXTRA_STACKTRACE, fullReport.take(16_000))
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TASK or
+                            Intent.FLAG_ACTIVITY_NO_ANIMATION
+                    )
+                }
+                appCtx.startActivity(reportIntent)
+                launchedCrashUi = true
+                try {
+                    Thread.sleep(140L)
+                } catch (_: Throwable) {
+                }
+            } catch (_: Throwable) {
+            }
+
+            if (launchedCrashUi) {
+                Process.killProcess(Process.myPid())
+                exitProcess(10)
+            } else {
+                previous?.uncaughtException(thread, throwable)
+            }
+        }
+    }
+}

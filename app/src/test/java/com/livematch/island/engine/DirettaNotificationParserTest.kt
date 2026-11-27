@@ -1,0 +1,345 @@
+package com.livematch.island.engine
+
+import com.livematch.island.model.EventSide
+import com.livematch.island.model.LiveMatch
+import com.livematch.island.model.MatchEventType
+import com.livematch.island.model.MatchPeriod
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DirettaNotificationParserTest {
+
+    private fun existingMatch(
+        home: String = "Inter",
+        away: String = "Milan",
+        homeScore: Int = 1,
+        awayScore: Int = 1,
+        period: MatchPeriod = MatchPeriod.SECOND_HALF
+    ): LiveMatch {
+        return LiveMatch(
+            id = "inter_milan__vs__ac_milan",
+            homeTeam = home,
+            awayTeam = away,
+            homeCode = "INT",
+            awayCode = "MIL",
+            homeScore = homeScore,
+            awayScore = awayScore,
+            period = period,
+            anchorMinute = 60,
+            anchorAddedMinute = 0,
+            anchorTimestampMs = 1_000_000L,
+            hasExplicitMinute = true
+        )
+    }
+
+    @Test
+    fun `parses italian kickoff notification`() {
+        val res = DirettaNotificationParser.parseNotification(
+            title = "Inter - Milan",
+            text = "1' Calcio d'inizio!"
+        )
+        assertEquals(1, res.size)
+        val u = res.first()
+        assertEquals("Inter", u.homeTeam)
+        assertEquals("Milan", u.awayTeam)
+        assertEquals(0, u.homeScore)
+        assertEquals(0, u.awayScore)
+        assertEquals(1, u.minute)
+        assertEquals(MatchEventType.KICKOFF, u.eventType)
+        assertEquals(MatchPeriod.FIRST_HALF, u.period)
+    }
+
+    @Test
+    fun `parses english kickoff notification`() {
+        val res = DirettaNotificationParser.parseNotification(
+            title = "Arsenal vs Chelsea",
+            text = "Kick-off"
+        )
+        assertEquals(1, res.size)
+        val u = res.first()
+        assertEquals("Arsenal", u.homeTeam)
+        assertEquals("Chelsea", u.awayTeam)
+        assertEquals(MatchEventType.KICKOFF, u.eventType)
+    }
+
+    @Test
+    fun `parses hyphen score 2-1 with scorer and minute`() {
+        val res = DirettaNotificationParser.parseNotification(
+            title = "GOL! Inter 2-1 Milan",
+            bigText = "68' Lautaro Martinez",
+            existingMatches = listOf(existingMatch(homeScore = 1, awayScore = 1))
+        )
+        assertEquals(1, res.size)
+        val u = res.first()
+        assertEquals("Inter", u.homeTeam)
+        assertEquals("Milan", u.awayTeam)
+        assertEquals(2, u.homeScore)
+        assertEquals(1, u.awayScore)
+        assertEquals(68, u.minute)
+        assertEquals(MatchEventType.GOAL, u.eventType)
+        assertEquals(EventSide.HOME, u.eventSide)
+        assertTrue(u.scorerOrDetail.contains("Lautaro Martinez"))
+    }
+
+    @Test
+    fun `parses colon score 2-1 format with emoji and scorer`() {
+        val res = DirettaNotificationParser.parseNotification(
+            title = "Roma - Lazio 2:1",
+            text = "⚽ 74' Dybala",
+            existingMatches = listOf(existingMatch(home = "Roma", away = "Lazio", homeScore = 1, awayScore = 1))
+        )
+        assertEquals(1, res.size)
+        val u = res.first()
+        assertEquals("Roma", u.homeTeam)
+        assertEquals("Lazio", u.awayTeam)
+        assertEquals(2, u.homeScore)
+        assertEquals(1, u.awayScore)
+        assertEquals(74, u.minute)
+        assertEquals(MatchEventType.GOAL, u.eventType)
+        assertEquals(EventSide.HOME, u.eventSide)
+        assertTrue(u.scorerOrDetail.contains("Dybala"))
+    }
+
+    @Test
+    fun `parses spaced hyphen score with added time 45+2`() {
+        val res = DirettaNotificationParser.parseNotification(
+            title = "Juventus 2 - 1 Napoli",
+            text = "45+2' Gol! Vlahovic",
+            existingMatches = listOf(existingMatch(home = "Juventus", away = "Napoli", homeScore = 1, awayScore = 1, period = MatchPeriod.FIRST_HALF))
+        )
+        assertEquals(1, res.size)
+        val u = res.first()
+        assertEquals(45, u.minute)
+        assertEquals(2, u.addedMinute)
+        assertEquals(MatchEventType.GOAL, u.eventType)
+        assertEquals(EventSide.HOME, u.eventSide)
+        assertEquals(MatchPeriod.FIRST_HALF, u.period)
+    }
+
+    @Test
+    fun `infers away goal side from score delta without team mention`() {
+        val res = DirettaNotificationParser.parseNotification(
+            title = "Inter - Milan 1:2",
+            text = "Goal! 79'",
+            existingMatches = listOf(existingMatch(homeScore = 1, awayScore = 1))
+        )
+        assertEquals(1, res.size)
+        val u = res.first()
+        assertEquals(MatchEventType.GOAL, u.eventType)
+        assertEquals(EventSide.AWAY, u.eventSide)
+    }
+
+    @Test
+    fun `infers side from bracketed score without prior state`() {
+        val res = DirettaNotificationParser.parseNotification(
+            title = "Liverpool 1-[2] Arsenal",
+            text = "84' Saka"
+        )
+        assertEquals(1, res.size)
+        val u = res.first()
+        assertEquals(1, u.homeScore)
+        assertEquals(2, u.awayScore)
+        assertEquals(EventSide.AWAY, u.eventSide)
+        assertEquals(MatchEventType.GOAL, u.eventType)
+    }
+
+    @Test
+    fun `preserves hyphenated team names like Paris Saint-Germain`() {
+        val res = DirettaNotificationParser.parseNotification(
+            title = "Paris Saint-Germain 3 - 1 Bayern Munich",
+            text = "78' Goal! Dembele",
+            existingMatches = listOf(existingMatch(home = "Paris Saint-Germain", away = "Bayern Munich", homeScore = 2, awayScore = 1))
+        )
+        assertEquals(1, res.size)
+        val u = res.first()
+        assertEquals("Paris Saint-Germain", u.homeTeam)
+        assertEquals("Bayern Munich", u.awayTeam)
+        assertEquals(3, u.homeScore)
+        assertEquals(1, u.awayScore)
+        assertEquals(EventSide.HOME, u.eventSide)
+    }
+
+    @Test
+    fun `parses VAR disallowed goal with explicit keyword and score drop`() {
+        val res = DirettaNotificationParser.parseNotification(
+            title = "Inter - Milan 1:1",
+            text = "❌ 71' Gol annullato (VAR)",
+            existingMatches = listOf(existingMatch(homeScore = 2, awayScore = 1))
+        )
+        assertEquals(1, res.size)
+        val u = res.first()
+        assertEquals(1, u.homeScore)
+        assertEquals(1, u.awayScore)
+        assertEquals(MatchEventType.VAR_DISALLOWED, u.eventType)
+        assertEquals(EventSide.HOME, u.eventSide)
+    }
+
+    @Test
+    fun `parses english disallowed goal VAR notification`() {
+        val res = DirettaNotificationParser.parseNotification(
+            title = "Real Madrid - Barcelona 1:2",
+            text = "82' Disallowed goal - VAR",
+            existingMatches = listOf(existingMatch(home = "Real Madrid", away = "Barcelona", homeScore = 2, awayScore = 2))
+        )
+        assertEquals(1, res.size)
+        val u = res.first()
+        assertEquals(MatchEventType.VAR_DISALLOWED, u.eventType)
+        assertEquals(EventSide.HOME, u.eventSide)
+    }
+
+    @Test
+    fun `detects VAR disallowed automatically when score decreases`() {
+        val res = DirettaNotificationParser.parseNotification(
+            title = "Inter 1 - 1 Milan",
+            text = "72'",
+            existingMatches = listOf(existingMatch(homeScore = 2, awayScore = 1))
+        )
+        assertEquals(1, res.size)
+        assertEquals(MatchEventType.VAR_DISALLOWED, res.first().eventType)
+        assertEquals(EventSide.HOME, res.first().eventSide)
+    }
+
+    @Test
+    fun `parses italian red card notification`() {
+        val res = DirettaNotificationParser.parseNotification(
+            title = "Inter - Milan 1:1",
+            text = "🟥 52' Espulsione Theo Hernandez (Milan)",
+            existingMatches = listOf(existingMatch(homeScore = 1, awayScore = 1))
+        )
+        assertEquals(1, res.size)
+        val u = res.first()
+        assertEquals(MatchEventType.RED_CARD, u.eventType)
+        assertEquals(EventSide.AWAY, u.eventSide)
+        assertEquals(52, u.minute)
+    }
+
+    @Test
+    fun `parses english red card notification`() {
+        val res = DirettaNotificationParser.parseNotification(
+            title = "Liverpool 1-0 Arsenal",
+            text = "61' Red card: Saliba (Arsenal)"
+        )
+        assertEquals(1, res.size)
+        val u = res.first()
+        assertEquals(MatchEventType.RED_CARD, u.eventType)
+        assertEquals(EventSide.AWAY, u.eventSide)
+    }
+
+    @Test
+    fun `parses half-time italian and english`() {
+        val itRes = DirettaNotificationParser.parseNotification(
+            title = "Inter - Milan 1:0",
+            text = "HT • Fine 1° tempo"
+        )
+        assertEquals(1, itRes.size)
+        assertEquals(MatchEventType.HALFTIME, itRes.first().eventType)
+        assertEquals(MatchPeriod.HALF_TIME, itRes.first().period)
+
+        val enRes = DirettaNotificationParser.parseNotification(
+            title = "Chelsea 0 - 2 Arsenal",
+            text = "Half-time"
+        )
+        assertEquals(1, enRes.size)
+        assertEquals(MatchEventType.HALFTIME, enRes.first().eventType)
+        assertEquals(MatchPeriod.HALF_TIME, enRes.first().period)
+    }
+
+    @Test
+    fun `parses second half start italian and english`() {
+        val itRes = DirettaNotificationParser.parseNotification(
+            title = "Inter - Milan 1:0",
+            text = "46' Inizio 2° tempo"
+        )
+        assertEquals(1, itRes.size)
+        assertEquals(MatchEventType.SECOND_HALF, itRes.first().eventType)
+        assertEquals(MatchPeriod.SECOND_HALF, itRes.first().period)
+        assertEquals(46, itRes.first().minute)
+
+        val enRes = DirettaNotificationParser.parseNotification(
+            title = "Chelsea 0 - 2 Arsenal",
+            text = "Second half started"
+        )
+        assertEquals(1, enRes.size)
+        assertEquals(MatchEventType.SECOND_HALF, enRes.first().eventType)
+        assertEquals(MatchPeriod.SECOND_HALF, enRes.first().period)
+    }
+
+    @Test
+    fun `parses extra time goal at 105 and added time 90+4`() {
+        val etGoal = DirettaNotificationParser.parseNotification(
+            title = "Inter 3 - 2 Barcellona",
+            text = "105' Gol! Frattesi",
+            existingMatches = listOf(existingMatch(home = "Inter", away = "Barcellona", homeScore = 2, awayScore = 2, period = MatchPeriod.EXTRA_TIME))
+        )
+        assertEquals(1, etGoal.size)
+        assertEquals(MatchEventType.GOAL, etGoal.first().eventType)
+        assertEquals(MatchPeriod.EXTRA_TIME, etGoal.first().period)
+        assertEquals(105, etGoal.first().minute)
+
+        val stoppageGoal = DirettaNotificationParser.parseNotification(
+            title = "Atalanta - Roma 2:2",
+            text = "90+4' Goal! Lookman",
+            existingMatches = listOf(existingMatch(home = "Atalanta", away = "Roma", homeScore = 1, awayScore = 2))
+        )
+        assertEquals(1, stoppageGoal.size)
+        assertEquals(90, stoppageGoal.first().minute)
+        assertEquals(4, stoppageGoal.first().addedMinute)
+    }
+
+    @Test
+    fun `parses penalties and full-time IT and EN`() {
+        val penRes = DirettaNotificationParser.parseNotification(
+            title = "Inter - Atletico Madrid 2:1",
+            text = "Calci di rigore"
+        )
+        assertEquals(1, penRes.size)
+        assertEquals(MatchEventType.PENALTIES, penRes.first().eventType)
+        assertEquals(MatchPeriod.PENALTIES, penRes.first().period)
+
+        val ftIt = DirettaNotificationParser.parseNotification(
+            title = "Inter - Milan 2:1",
+            text = "FT • Risultato finale"
+        )
+        assertEquals(1, ftIt.size)
+        assertEquals(MatchEventType.FULLTIME, ftIt.first().eventType)
+        assertEquals(MatchPeriod.FULL_TIME, ftIt.first().period)
+
+        val ftEn = DirettaNotificationParser.parseNotification(
+            title = "Arsenal 3 - 1 Chelsea",
+            text = "Full-time"
+        )
+        assertEquals(1, ftEn.size)
+        assertEquals(MatchEventType.FULLTIME, ftEn.first().eventType)
+        assertEquals(MatchPeriod.FULL_TIME, ftEn.first().period)
+    }
+
+    @Test
+    fun `parses InboxStyle multi-line notification and ignores promo lines`() {
+        val inboxRes = DirettaNotificationParser.parseNotification(
+            title = "Diretta Live",
+            textLines = listOf(
+                "Inter 2 - 1 Milan (68')",
+                "Real Madrid 1 - 1 Barcellona (HT)"
+            )
+        )
+        assertEquals(2, inboxRes.size)
+        assertEquals("Inter", inboxRes[0].homeTeam)
+        assertEquals("Real Madrid", inboxRes[1].homeTeam)
+
+        val promo = DirettaNotificationParser.parseNotification(
+            title = "Diretta.it",
+            text = "Scopri tutte le partite di stasera in programma!"
+        )
+        assertTrue(promo.isEmpty())
+
+        val scheduleTime = DirettaNotificationParser.parseNotification(
+            title = "Inter - Milan",
+            text = "Partita in programma ore 20:45"
+        )
+        assertNotNull(scheduleTime.firstOrNull())
+        assertEquals(0, scheduleTime.first().homeScore)
+        assertEquals(0, scheduleTime.first().awayScore)
+    }
+}

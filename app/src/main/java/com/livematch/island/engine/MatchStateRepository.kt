@@ -1,0 +1,573 @@
+package com.livematch.island.engine
+
+import android.content.Context
+import com.livematch.island.crests.CrestBitmapProcessor
+import com.livematch.island.crests.TeamAliasRegistry
+import com.livematch.island.model.EventSide
+import com.livematch.island.model.LiveMatch
+import com.livematch.island.model.MatchEvent
+import com.livematch.island.model.MatchEventType
+import com.livematch.island.model.MatchPeriod
+import com.livematch.island.model.RawNotificationLogEntry
+import com.livematch.island.model.TeamIdentityHelper
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+
+data class IngestResult(
+    val match: LiveMatch,
+    val changed: Boolean,
+    val isCriticalEvent: Boolean,
+    val goalHighlightTriggered: Boolean,
+    val isEnrichmentOnly: Boolean
+)
+
+object MatchStateRepository {
+
+    private const val STATE_FILE_NAME = "matches_state.json"
+    const val GOAL_ENRICHMENT_WINDOW_MS = 90_000L
+    const val FULL_TIME_RETENTION_MS = 300_000L
+    private const val MAX_RAW_LOGS = 10
+    private const val MAX_TIMELINE_EVENTS = 25
+
+    private val lock = Any()
+    private val matchesMap = LinkedHashMap<String, LiveMatch>()
+    private var appContext: Context? = null
+
+    private val _matches = MutableStateFlow<List<LiveMatch>>(emptyList())
+    val matches: StateFlow<List<LiveMatch>> = _matches.asStateFlow()
+
+    private val _activeMatchId = MutableStateFlow<String?>(null)
+    val activeMatchId: StateFlow<String?> = _activeMatchId.asStateFlow()
+
+    private val _rawLogs = MutableStateFlow<List<RawNotificationLogEntry>>(emptyList())
+    val rawLogs: StateFlow<List<RawNotificationLogEntry>> = _rawLogs.asStateFlow()
+
+    fun init(context: Context) {
+        synchronized(lock) {
+            if (appContext != null) return
+            appContext = context.applicationContext
+            restoreSnapshotLocked()
+        }
+    }
+
+    fun resetForTests() {
+        synchronized(lock) {
+            appContext = null
+            matchesMap.clear()
+            _matches.value = emptyList()
+            _activeMatchId.value = null
+            _rawLogs.value = emptyList()
+        }
+    }
+
+    fun getSnapshotMatches(): List<LiveMatch> = synchronized(lock) { matchesMap.values.toList() }
+
+    fun getActiveMatch(): LiveMatch? = synchronized(lock) {
+        val id = _activeMatchId.value
+        if (id != null && matchesMap.containsKey(id)) {
+            matchesMap[id]
+        } else {
+            matchesMap.values.firstOrNull()
+        }
+    }
+
+    fun recordRawNotificationLog(entry: RawNotificationLogEntry) {
+        synchronized(lock) {
+            val updated = listOf(entry) + _rawLogs.value.take(MAX_RAW_LOGS - 1)
+            _rawLogs.value = updated
+        }
+    }
+
+    fun ingestParsedUpdate(
+        parsed: ParsedMatchUpdate,
+        nowMs: Long = System.currentTimeMillis(),
+        goalHighlightDurationMs: Long = 6000L
+    ): IngestResult {
+        synchronized(lock) {
+            val existing = findExistingMatchLocked(parsed.homeTeam, parsed.awayTeam)
+            val matchId = existing?.id ?: TeamIdentityHelper.buildMatchId(
+                TeamAliasRegistry.resolveSearchAlias(parsed.homeTeam),
+                TeamAliasRegistry.resolveSearchAlias(parsed.awayTeam)
+            )
+
+            val resolvedPeriod = parsed.period ?: existing?.period ?: MatchPeriod.FIRST_HALF
+            val resolvedMinute = when {
+                parsed.minute != null -> parsed.minute
+                resolvedPeriod == MatchPeriod.SECOND_HALF && (existing?.anchorMinute ?: 0) < 46 -> 46
+                parsed.eventType == MatchEventType.KICKOFF -> 1
+                existing != null -> MatchClock.computeDisplay(existing, nowMs).minute
+                else -> 1
+            }
+            val resolvedAdded = if (parsed.minute != null) {
+                parsed.addedMinute
+            } else {
+                existing?.anchorAddedMinute ?: 0
+            }
+            val minuteLabel = MatchClock.formatMinuteLabel(resolvedMinute, resolvedAdded, resolvedPeriod)
+
+            if (existing == null) {
+                val initTimeline = listOf(
+                    MatchEvent(
+                        id = UUID.randomUUID().toString(),
+                        type = parsed.eventType,
+                        side = parsed.eventSide,
+                        minuteDisplay = minuteLabel,
+                        description = parsed.scorerOrDetail,
+                        timestampMs = nowMs
+                    )
+                )
+                val highlightSide = if (parsed.eventType == MatchEventType.GOAL) parsed.eventSide else null
+                val highlightUntil = if (highlightSide != null) nowMs + goalHighlightDurationMs else 0L
+                val created = LiveMatch(
+                    id = matchId,
+                    homeTeam = parsed.homeTeam,
+                    awayTeam = parsed.awayTeam,
+                    homeCode = TeamIdentityHelper.generateTeamCode(parsed.homeTeam),
+                    awayCode = TeamIdentityHelper.generateTeamCode(parsed.awayTeam),
+                    homeScore = parsed.homeScore,
+                    awayScore = parsed.awayScore,
+                    period = resolvedPeriod,
+                    anchorMinute = resolvedMinute.coerceAtLeast(1),
+                    anchorAddedMinute = resolvedAdded,
+                    anchorTimestampMs = nowMs,
+                    hasExplicitMinute = parsed.minute != null,
+                    timeline = initTimeline,
+                    lastGoalSide = if (parsed.eventType == MatchEventType.GOAL) parsed.eventSide else null,
+                    goalHighlightSide = highlightSide,
+                    goalHighlightUntilMs = highlightUntil,
+                    fullTimeReachedAtMs = if (resolvedPeriod == MatchPeriod.FULL_TIME) nowMs else null,
+                    homeColorHex = CrestBitmapProcessor.deterministicTeamColorHex(parsed.homeTeam),
+                    awayColorHex = CrestBitmapProcessor.deterministicTeamColorHex(parsed.awayTeam),
+                    updatedAtMs = nowMs
+                )
+                matchesMap[matchId] = created
+                if (_activeMatchId.value == null || parsed.eventType.isCritical) {
+                    _activeMatchId.value = matchId
+                }
+                emitAndPersistLocked()
+                return IngestResult(
+                    match = created,
+                    changed = true,
+                    isCriticalEvent = parsed.eventType.isCritical,
+                    goalHighlightTriggered = highlightSide != null,
+                    isEnrichmentOnly = false
+                )
+            }
+
+            // Existing match: handle 90s Goal Enrichment without false duplicates
+            val sameScore = parsed.homeScore == existing.homeScore && parsed.awayScore == existing.awayScore
+            val lastGoalEvent = existing.timeline.firstOrNull { it.type == MatchEventType.GOAL }
+            val withinEnrichmentWindow = lastGoalEvent != null &&
+                (nowMs - lastGoalEvent.timestampMs) in 0L..GOAL_ENRICHMENT_WINDOW_MS
+
+            if (sameScore && withinEnrichmentWindow &&
+                (parsed.eventType == MatchEventType.GOAL || parsed.eventType == MatchEventType.SCORE_UPDATE)
+            ) {
+                val incomingDetail = parsed.scorerOrDetail.trim()
+                val oldDesc = lastGoalEvent!!.description
+                val isGenericOld = oldDesc.startsWith("Gol", ignoreCase = true) || oldDesc == "Aggiornamento live"
+                val isGenericNew = incomingDetail.startsWith("Gol ", ignoreCase = true) ||
+                    incomingDetail == "Gol!" || incomingDetail == "Aggiornamento live"
+
+                val shouldEnrich = incomingDetail.isNotBlank() &&
+                    !isGenericNew &&
+                    !oldDesc.contains(incomingDetail, ignoreCase = true) &&
+                    (isGenericOld || incomingDetail.length > oldDesc.length)
+
+                if (shouldEnrich) {
+                    val updatedTimeline = existing.timeline.map { ev ->
+                        if (ev.id == lastGoalEvent.id) {
+                            ev.copy(
+                                description = incomingDetail,
+                                minuteDisplay = if (parsed.minute != null) minuteLabel else ev.minuteDisplay
+                            )
+                        } else {
+                            ev
+                        }
+                    }
+                    val updatedMatch = existing.copy(
+                        period = resolvedPeriod,
+                        anchorMinute = if (parsed.minute != null) resolvedMinute else existing.anchorMinute,
+                        anchorAddedMinute = if (parsed.minute != null) resolvedAdded else existing.anchorAddedMinute,
+                        anchorTimestampMs = if (parsed.minute != null) nowMs else existing.anchorTimestampMs,
+                        hasExplicitMinute = existing.hasExplicitMinute || parsed.minute != null,
+                        timeline = updatedTimeline,
+                        updatedAtMs = nowMs
+                    )
+                    matchesMap[matchId] = updatedMatch
+                    emitAndPersistLocked()
+                    return IngestResult(
+                        match = updatedMatch,
+                        changed = true,
+                        isCriticalEvent = false,
+                        goalHighlightTriggered = false,
+                        isEnrichmentOnly = true
+                    )
+                }
+
+                // Exact or redundant duplicate within 90s: ignore without re-triggering
+                if (parsed.minute == null) {
+                    return IngestResult(
+                        match = existing,
+                        changed = false,
+                        isCriticalEvent = false,
+                        goalHighlightTriggered = false,
+                        isEnrichmentOnly = false
+                    )
+                }
+            }
+
+            // VAR / Disallowed goal handling
+            if (parsed.eventType == MatchEventType.VAR_DISALLOWED) {
+                val newHome = if (parsed.hasExplicitScore) parsed.homeScore else existing.homeScore
+                val newAway = if (parsed.hasExplicitScore) parsed.awayScore else existing.awayScore
+                val varEvent = MatchEvent(
+                    id = UUID.randomUUID().toString(),
+                    type = MatchEventType.VAR_DISALLOWED,
+                    side = parsed.eventSide,
+                    minuteDisplay = minuteLabel,
+                    description = parsed.scorerOrDetail,
+                    timestampMs = nowMs
+                )
+                val updated = existing.copy(
+                    homeScore = newHome,
+                    awayScore = newAway,
+                    period = resolvedPeriod,
+                    anchorMinute = if (parsed.minute != null) resolvedMinute else existing.anchorMinute,
+                    anchorAddedMinute = if (parsed.minute != null) resolvedAdded else existing.anchorAddedMinute,
+                    anchorTimestampMs = if (parsed.minute != null) nowMs else existing.anchorTimestampMs,
+                    timeline = (listOf(varEvent) + existing.timeline).take(MAX_TIMELINE_EVENTS),
+                    goalHighlightSide = null,
+                    goalHighlightUntilMs = 0L,
+                    updatedAtMs = nowMs
+                )
+                matchesMap[matchId] = updated
+                _activeMatchId.value = matchId
+                emitAndPersistLocked()
+                return IngestResult(
+                    match = updated,
+                    changed = true,
+                    isCriticalEvent = true,
+                    goalHighlightTriggered = false,
+                    isEnrichmentOnly = false
+                )
+            }
+
+            // Standard event update (GOAL, RED_CARD, HALFTIME, SECOND_HALF, FULLTIME, SCORE_UPDATE, etc.)
+            val newGoalTriggered = parsed.eventType == MatchEventType.GOAL &&
+                (parsed.homeScore > existing.homeScore || parsed.awayScore > existing.awayScore || !withinEnrichmentWindow)
+
+            val shouldAddTimelineEvent = parsed.eventType != MatchEventType.SCORE_UPDATE ||
+                !sameScore ||
+                (existing.timeline.firstOrNull()?.type == null)
+
+            val updatedTimeline = if (shouldAddTimelineEvent) {
+                val duplicateTop = existing.timeline.firstOrNull()?.let { top ->
+                    top.type == parsed.eventType &&
+                        top.description == parsed.scorerOrDetail &&
+                        (nowMs - top.timestampMs) < GOAL_ENRICHMENT_WINDOW_MS
+                } ?: false
+                if (duplicateTop) {
+                    existing.timeline
+                } else {
+                    val ev = MatchEvent(
+                        id = UUID.randomUUID().toString(),
+                        type = parsed.eventType,
+                        side = parsed.eventSide,
+                        minuteDisplay = minuteLabel,
+                        description = parsed.scorerOrDetail,
+                        timestampMs = nowMs
+                    )
+                    (listOf(ev) + existing.timeline).take(MAX_TIMELINE_EVENTS)
+                }
+            } else {
+                existing.timeline
+            }
+
+            val nextHighlightSide = when {
+                newGoalTriggered -> parsed.eventSide
+                parsed.eventType == MatchEventType.FULLTIME ||
+                    parsed.eventType == MatchEventType.HALFTIME -> null
+                else -> existing.goalHighlightSide
+            }
+            val nextHighlightUntil = when {
+                newGoalTriggered -> nowMs + goalHighlightDurationMs
+                parsed.eventType == MatchEventType.FULLTIME ||
+                    parsed.eventType == MatchEventType.HALFTIME -> 0L
+                else -> existing.goalHighlightUntilMs
+            }
+
+            val scoreChanged = !sameScore
+            val periodChanged = resolvedPeriod != existing.period
+            val isCritical = parsed.eventType.isCritical || scoreChanged || periodChanged
+
+            val updated = existing.copy(
+                homeScore = parsed.homeScore,
+                awayScore = parsed.awayScore,
+                period = resolvedPeriod,
+                anchorMinute = if (parsed.minute != null || periodChanged) resolvedMinute else existing.anchorMinute,
+                anchorAddedMinute = if (parsed.minute != null) resolvedAdded else if (periodChanged) 0 else existing.anchorAddedMinute,
+                anchorTimestampMs = if (parsed.minute != null || periodChanged) nowMs else existing.anchorTimestampMs,
+                hasExplicitMinute = existing.hasExplicitMinute || parsed.minute != null,
+                timeline = updatedTimeline,
+                lastGoalSide = if (newGoalTriggered) parsed.eventSide else existing.lastGoalSide,
+                goalHighlightSide = nextHighlightSide,
+                goalHighlightUntilMs = nextHighlightUntil,
+                fullTimeReachedAtMs = if (resolvedPeriod == MatchPeriod.FULL_TIME) {
+                    existing.fullTimeReachedAtMs ?: nowMs
+                } else {
+                    null
+                },
+                updatedAtMs = nowMs
+            )
+
+            matchesMap[matchId] = updated
+            if (_activeMatchId.value == null || newGoalTriggered) {
+                _activeMatchId.value = matchId
+            }
+            emitAndPersistLocked()
+            return IngestResult(
+                match = updated,
+                changed = true,
+                isCriticalEvent = isCritical,
+                goalHighlightTriggered = newGoalTriggered,
+                isEnrichmentOnly = false
+            )
+        }
+    }
+
+    fun updateTeamCrestColors(matchId: String, homeColorHex: String?, awayColorHex: String?) {
+        synchronized(lock) {
+            val current = matchesMap[matchId] ?: return
+            val nextHome = homeColorHex?.takeIf { it.startsWith("#") } ?: current.homeColorHex
+            val nextAway = awayColorHex?.takeIf { it.startsWith("#") } ?: current.awayColorHex
+            if (nextHome == current.homeColorHex && nextAway == current.awayColorHex) return
+            matchesMap[matchId] = current.copy(homeColorHex = nextHome, awayColorHex = nextAway)
+            emitAndPersistLocked()
+        }
+    }
+
+    fun clearGoalHighlight(matchId: String) {
+        synchronized(lock) {
+            val current = matchesMap[matchId] ?: return
+            if (current.goalHighlightSide == null && current.goalHighlightUntilMs == 0L) return
+            matchesMap[matchId] = current.copy(goalHighlightSide = null, goalHighlightUntilMs = 0L)
+            emitAndPersistLocked()
+        }
+    }
+
+    fun switchActiveMatch(matchId: String): LiveMatch? {
+        synchronized(lock) {
+            val match = matchesMap[matchId] ?: return null
+            _activeMatchId.value = matchId
+            emitAndPersistLocked()
+            return match
+        }
+    }
+
+    fun cycleActiveMatch(): LiveMatch? {
+        synchronized(lock) {
+            val keys = matchesMap.keys.toList()
+            if (keys.isEmpty()) return null
+            if (keys.size == 1) {
+                _activeMatchId.value = keys.first()
+                return matchesMap[keys.first()]
+            }
+            val currentIdx = keys.indexOf(_activeMatchId.value)
+            val nextIdx = if (currentIdx == -1) 0 else (currentIdx + 1) % keys.size
+            val nextId = keys[nextIdx]
+            _activeMatchId.value = nextId
+            emitAndPersistLocked()
+            return matchesMap[nextId]
+        }
+    }
+
+    fun removeMatch(matchId: String) {
+        synchronized(lock) {
+            if (matchesMap.remove(matchId) == null) return
+            if (_activeMatchId.value == matchId) {
+                _activeMatchId.value = matchesMap.keys.firstOrNull()
+            }
+            emitAndPersistLocked()
+        }
+    }
+
+    fun clearAllMatches() {
+        synchronized(lock) {
+            matchesMap.clear()
+            _activeMatchId.value = null
+            emitAndPersistLocked()
+        }
+    }
+
+    fun cleanupExpiredFullTimeMatches(nowMs: Long = System.currentTimeMillis()): List<String> {
+        synchronized(lock) {
+            val expiredIds = matchesMap.values
+                .filter { m ->
+                    m.period == MatchPeriod.FULL_TIME &&
+                        m.fullTimeReachedAtMs != null &&
+                        (nowMs - m.fullTimeReachedAtMs) >= FULL_TIME_RETENTION_MS
+                }
+                .map { it.id }
+
+            if (expiredIds.isEmpty()) return emptyList()
+            expiredIds.forEach { matchesMap.remove(it) }
+            if (_activeMatchId.value in expiredIds || _activeMatchId.value !in matchesMap) {
+                _activeMatchId.value = matchesMap.keys.firstOrNull()
+            }
+            emitAndPersistLocked()
+            return expiredIds
+        }
+    }
+
+    private fun findExistingMatchLocked(homeTeam: String, awayTeam: String): LiveMatch? {
+        val hSlug = TeamAliasRegistry.canonicalMatchSlug(homeTeam)
+        val aSlug = TeamAliasRegistry.canonicalMatchSlug(awayTeam)
+        return matchesMap.values.firstOrNull { m ->
+            TeamAliasRegistry.canonicalMatchSlug(m.homeTeam) == hSlug &&
+                TeamAliasRegistry.canonicalMatchSlug(m.awayTeam) == aSlug
+        }
+    }
+
+    private fun emitAndPersistLocked() {
+        _matches.value = matchesMap.values.toList()
+        persistSnapshotLocked()
+    }
+
+    private fun persistSnapshotLocked() {
+        val ctx = appContext ?: return
+        try {
+            val json = serializeToJson(matchesMap.values.toList(), _activeMatchId.value)
+            File(ctx.filesDir, STATE_FILE_NAME).writeText(json)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun restoreSnapshotLocked() {
+        val ctx = appContext ?: return
+        try {
+            val file = File(ctx.filesDir, STATE_FILE_NAME)
+            if (!file.exists()) return
+            val raw = file.readText()
+            if (raw.isBlank()) return
+            val (restoredMatches, restoredActiveId) = deserializeFromJson(raw)
+            matchesMap.clear()
+            restoredMatches.forEach { m -> matchesMap[m.id] = m }
+            _activeMatchId.value = restoredActiveId?.takeIf { matchesMap.containsKey(it) }
+                ?: matchesMap.keys.firstOrNull()
+            _matches.value = matchesMap.values.toList()
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun serializeToJson(matches: List<LiveMatch>, activeId: String?): String {
+        val root = JSONObject()
+        root.put("activeMatchId", activeId ?: JSONObject.NULL)
+        val arr = JSONArray()
+        for (m in matches) {
+            val obj = JSONObject()
+            obj.put("id", m.id)
+            obj.put("homeTeam", m.homeTeam)
+            obj.put("awayTeam", m.awayTeam)
+            obj.put("homeCode", m.homeCode)
+            obj.put("awayCode", m.awayCode)
+            obj.put("homeScore", m.homeScore)
+            obj.put("awayScore", m.awayScore)
+            obj.put("period", m.period.name)
+            obj.put("anchorMinute", m.anchorMinute)
+            obj.put("anchorAddedMinute", m.anchorAddedMinute)
+            obj.put("anchorTimestampMs", m.anchorTimestampMs)
+            obj.put("hasExplicitMinute", m.hasExplicitMinute)
+            obj.put("lastGoalSide", m.lastGoalSide?.name ?: JSONObject.NULL)
+            obj.put("goalHighlightSide", m.goalHighlightSide?.name ?: JSONObject.NULL)
+            obj.put("goalHighlightUntilMs", m.goalHighlightUntilMs)
+            obj.put("fullTimeReachedAtMs", m.fullTimeReachedAtMs ?: JSONObject.NULL)
+            obj.put("homeColorHex", m.homeColorHex)
+            obj.put("awayColorHex", m.awayColorHex)
+            obj.put("updatedAtMs", m.updatedAtMs)
+
+            val evArr = JSONArray()
+            for (ev in m.timeline) {
+                val evObj = JSONObject()
+                evObj.put("id", ev.id)
+                evObj.put("type", ev.type.name)
+                evObj.put("side", ev.side.name)
+                evObj.put("minuteDisplay", ev.minuteDisplay)
+                evObj.put("description", ev.description)
+                evObj.put("timestampMs", ev.timestampMs)
+                evArr.put(evObj)
+            }
+            obj.put("timeline", evArr)
+            arr.put(obj)
+        }
+        root.put("matches", arr)
+        return root.toString()
+    }
+
+    fun deserializeFromJson(raw: String): Pair<List<LiveMatch>, String?> {
+        val root = JSONObject(raw)
+        val activeId = if (root.isNull("activeMatchId")) null else root.optString("activeMatchId").takeIf { it.isNotBlank() }
+        val arr = root.optJSONArray("matches") ?: JSONArray()
+        val list = ArrayList<LiveMatch>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val evArr = obj.optJSONArray("timeline") ?: JSONArray()
+            val timeline = ArrayList<MatchEvent>(evArr.length())
+            for (j in 0 until evArr.length()) {
+                val evObj = evArr.optJSONObject(j) ?: continue
+                timeline.add(
+                    MatchEvent(
+                        id = evObj.optString("id"),
+                        type = runCatching { MatchEventType.valueOf(evObj.optString("type")) }
+                            .getOrDefault(MatchEventType.SCORE_UPDATE),
+                        side = runCatching { EventSide.valueOf(evObj.optString("side")) }
+                            .getOrDefault(EventSide.NEUTRAL),
+                        minuteDisplay = evObj.optString("minuteDisplay"),
+                        description = evObj.optString("description"),
+                        timestampMs = evObj.optLong("timestampMs")
+                    )
+                )
+            }
+
+            val lastGoalSide = if (obj.isNull("lastGoalSide")) null else runCatching {
+                EventSide.valueOf(obj.optString("lastGoalSide"))
+            }.getOrNull()
+            val highlightSide = if (obj.isNull("goalHighlightSide")) null else runCatching {
+                EventSide.valueOf(obj.optString("goalHighlightSide"))
+            }.getOrNull()
+            val fullTimeAt = if (obj.isNull("fullTimeReachedAtMs")) null else obj.optLong("fullTimeReachedAtMs")
+
+            list.add(
+                LiveMatch(
+                    id = obj.optString("id"),
+                    homeTeam = obj.optString("homeTeam"),
+                    awayTeam = obj.optString("awayTeam"),
+                    homeCode = obj.optString("homeCode"),
+                    awayCode = obj.optString("awayCode"),
+                    homeScore = obj.optInt("homeScore"),
+                    awayScore = obj.optInt("awayScore"),
+                    period = runCatching { MatchPeriod.valueOf(obj.optString("period")) }
+                        .getOrDefault(MatchPeriod.FIRST_HALF),
+                    anchorMinute = obj.optInt("anchorMinute", 1),
+                    anchorAddedMinute = obj.optInt("anchorAddedMinute", 0),
+                    anchorTimestampMs = obj.optLong("anchorTimestampMs"),
+                    hasExplicitMinute = obj.optBoolean("hasExplicitMinute"),
+                    timeline = timeline,
+                    lastGoalSide = lastGoalSide,
+                    goalHighlightSide = highlightSide,
+                    goalHighlightUntilMs = obj.optLong("goalHighlightUntilMs", 0L),
+                    fullTimeReachedAtMs = fullTimeAt,
+                    homeColorHex = obj.optString("homeColorHex", "#38BDF8"),
+                    awayColorHex = obj.optString("awayColorHex", "#F43F5E"),
+                    updatedAtMs = obj.optLong("updatedAtMs")
+                )
+            )
+        }
+        return list to activeId
+    }
+}

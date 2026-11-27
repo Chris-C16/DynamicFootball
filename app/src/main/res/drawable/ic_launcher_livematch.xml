@@ -1,0 +1,69 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="108"
+                android:endY="108"
+                android:startX="0"
+                android:startY="0"
+                android:type="linear">
+                <item android:color="#FF091326" android:offset="0" />
+                <item android:color="#FF0F2442" android:offset="0.55" />
+                <item android:color="#FF06161F" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M18,34C18,24.6 25.6,17 35,17H73C82.4,17 90,24.6 90,34V74C90,83.4 82.4,91 73,91H35C25.6,91 18,83.4 18,74V34Z"
+        android:strokeWidth="1.4"
+        android:strokeColor="#80FFFFFF">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="88"
+                android:endY="90"
+                android:startX="20"
+                android:startY="18"
+                android:type="linear">
+                <item android:color="#38FFFFFF" android:offset="0" />
+                <item android:color="#10FFFFFF" android:offset="0.5" />
+                <item android:color="#2638BDF8" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- HyperIsland Capsule -->
+    <path
+        android:fillColor="#E6060911"
+        android:pathData="M24,39C24,33.48 28.48,29 34,29H74C79.52,29 84,33.48 84,39C84,44.52 79.52,49 74,49H34C28.48,49 24,44.52 24,39Z"
+        android:strokeWidth="1.2"
+        android:strokeColor="#9938BDF8" />
+    <!-- Live Green Dot inside capsule -->
+    <path
+        android:fillColor="#FF22C55E"
+        android:pathData="M34,39m-3.2,0a3.2,3.2 0,1 1,6.4 0a3.2,3.2 0,1 1,-6.4 0" />
+    <!-- Scoreboard bars inside capsule -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M43,35.5h5v7h-5zM60,35.5h5v7h-5z" />
+    <path
+        android:fillColor="#FF38BDF8"
+        android:pathData="M51.5,38h5v2h-5z" />
+    <!-- Stylized Football -->
+    <path
+        android:fillColor="#F5FFFFFF"
+        android:pathData="M54,70m-14,0a14,14 0,1 1,28 0a14,14 0,1 1,-28 0"
+        android:strokeWidth="1.5"
+        android:strokeColor="#FF0F172A" />
+    <path
+        android:fillColor="#FF0F172A"
+        android:pathData="M54,63.5L59.5,67.5L57.4,74H50.6L48.5,67.5Z" />
+    <path
+        android:pathData="M54,63.5V56.2M59.5,67.5L66.5,64.8M57.4,74L62.2,80.2M50.6,74L45.8,80.2M48.5,67.5L41.5,64.8"
+        android:strokeWidth="1.4"
+        android:strokeLineCap="round"
+        android:strokeColor="#FF0F172A" />
+</vector>

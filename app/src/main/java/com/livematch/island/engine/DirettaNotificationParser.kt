@@ -1,0 +1,587 @@
+package com.livematch.island.engine
+
+import com.livematch.island.crests.TeamAliasRegistry
+import com.livematch.island.model.EventSide
+import com.livematch.island.model.LiveMatch
+import com.livematch.island.model.MatchEventType
+import com.livematch.island.model.MatchPeriod
+import java.util.Locale
+
+data class ParsedMatchUpdate(
+    val homeTeam: String,
+    val awayTeam: String,
+    val homeScore: Int,
+    val awayScore: Int,
+    val hasExplicitScore: Boolean,
+    val minute: Int?,
+    val addedMinute: Int,
+    val period: MatchPeriod?,
+    val eventType: MatchEventType,
+    val eventSide: EventSide,
+    val scorerOrDetail: String,
+    val rawSummary: String
+)
+
+object DirettaNotificationParser {
+
+    private val leadingTagRegex = Regex(
+        """^(?:⚽|🟥|❌|▶️|⏸️|🏁|⏱️|🎯|\s)*(?:gol!?|goal!?|rete!?|live|var|ft|ht|rig|pen|espulsione|cartellino\s+rosso|red\s+card|calcio\s+d['’]?inizio|kick[\s-]?off|intervallo|fine\s+partita|risultato\s+finale|full[\s-]?time|half[\s-]?time|inizio\s+2°?\s*tempo|second\s+half)\s*[:\-–—!]?\s*""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val addedMinuteRegex = Regex(
+        """\b(\d{1,3})\s*(?:['’′]\s*\+\s*|\+\s*)(\d{1,2})\s*['’′]?\b"""
+    )
+    private val regularMinuteRegex = Regex(
+        """\b(\d{1,3})\s*(?:['’′]|min\b)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val scoreBetweenTeamsRegex = Regex(
+        """^(.+?)\s+(\[?\d{1,2}\]?)\s*[:\-–]\s*(\[?\d{1,2}\]?)\s+(.+?)$"""
+    )
+    private val teamsSeparatedRegex = Regex(
+        """^(.+?)\s+(?:-|–|—|vs\.?)\s+(.+?)(?:\s+\(?(\[?\d{1,2}\]?)\s*[:\-–]\s*(\[?\d{1,2}\]?)\)?)?$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val standaloneScoreRegex = Regex(
+        """(?<!\+)\b(\[?\d{1,2}\]?)\s*[:\-–]\s*(\[?\d{1,2}\]?)\b(?!\s*['’′])"""
+    )
+    private val timePrefixGuardRegex = Regex(
+        """\b(?:ore|at|alle|start|kickoff\s+at)\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private data class TeamScoreExtraction(
+        val homeTeam: String,
+        val awayTeam: String,
+        val homeScore: Int?,
+        val awayScore: Int?,
+        val bracketSide: EventSide
+    )
+
+    fun parseNotification(
+        title: String,
+        bigText: String = "",
+        text: String = "",
+        subText: String = "",
+        textLines: List<String> = emptyList(),
+        existingMatches: Collection<LiveMatch> = emptyList()
+    ): List<ParsedMatchUpdate> {
+        val cleanTitle = title.trim()
+        val bodyCandidates = listOf(bigText, text, subText)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+
+        if (textLines.size >= 2) {
+            val lineMatches = textLines.mapNotNull { line ->
+                parseSingleSegment(
+                    header = line,
+                    body = "",
+                    existingMatches = existingMatches
+                )
+            }
+            if (lineMatches.size >= 2) {
+                return lineMatches
+            }
+        }
+
+        val combinedBody = when {
+            bodyCandidates.isNotEmpty() -> bodyCandidates.joinToString(" • ")
+            textLines.isNotEmpty() -> textLines.joinToString(" • ")
+            else -> ""
+        }
+
+        val single = parseSingleSegment(
+            header = cleanTitle,
+            body = combinedBody,
+            existingMatches = existingMatches
+        ) ?: return emptyList()
+        return listOf(single)
+    }
+
+    fun parseSingleSegment(
+        header: String,
+        body: String,
+        existingMatches: Collection<LiveMatch> = emptyList()
+    ): ParsedMatchUpdate? {
+        val h = header.trim()
+        val b = body.trim()
+        if (h.isBlank() && b.isBlank()) return null
+
+        val allText = listOf(h, b).filter { it.isNotBlank() }.joinToString(" • ")
+
+        var extraction = extractTeamsAndScore(h)
+        var scoreSourceFromBody = false
+        if (extraction == null && b.isNotBlank()) {
+            // Try each chunk of body (bigText / text / subText)
+            val chunks = b.split(" • ", "\n")
+            for (chunk in chunks) {
+                val cand = extractTeamsAndScore(chunk.trim())
+                if (cand != null) {
+                    extraction = cand
+                    break
+                }
+            }
+        }
+
+        if (extraction == null) return null
+
+        var homeScore = extraction.homeScore
+        var awayScore = extraction.awayScore
+        var bracketSide = extraction.bracketSide
+
+        if (homeScore == null || awayScore == null) {
+            val bodyScore = extractStandaloneScore(b) ?: extractStandaloneScore(h)
+            if (bodyScore != null) {
+                homeScore = bodyScore.first
+                awayScore = bodyScore.second
+                if (bracketSide == EventSide.NEUTRAL) {
+                    bracketSide = bodyScore.third
+                }
+                scoreSourceFromBody = true
+            }
+        }
+
+        val prevMatch = findMatchingExisting(extraction.homeTeam, extraction.awayTeam, existingMatches)
+        val hasExplicitScore = homeScore != null && awayScore != null
+
+        val finalHomeScore = homeScore ?: prevMatch?.homeScore ?: 0
+        val finalAwayScore = awayScore ?: prevMatch?.awayScore ?: 0
+
+        val (minute, addedMinute) = extractMinuteAndAdded(allText)
+        val lower = allText.lowercase(Locale.ROOT)
+
+        val scoreIncreased = prevMatch != null &&
+            (finalHomeScore > prevMatch.homeScore || finalAwayScore > prevMatch.awayScore)
+        val scoreDecreased = prevMatch != null &&
+            (finalHomeScore < prevMatch.homeScore || finalAwayScore < prevMatch.awayScore)
+
+        val isDisallowKeyword = containsAny(
+            lower,
+            "gol annullato", "rete annullata", "annullato", "annullata",
+            "disallowed", "no goal", "no gol", "overturned", "cancelled"
+        )
+        val hasGoalKeyword = containsGoalKeyword(lower)
+        val isVar = Regex("""\bvar\b""").containsMatchIn(lower)
+        val isVarDisallowed = scoreDecreased || isDisallowKeyword || (isVar && !hasGoalKeyword)
+
+        val isRedCard = allText.contains("🟥") || containsAny(
+            lower,
+            "espulsione", "espulso", "cartellino rosso", "red card", "sent off"
+        )
+
+        val isFullTime = containsAny(
+            lower,
+            "fine partita", "risultato finale", "full-time", "full time", "final score", "terminata"
+        ) || Regex("""\bFT\b""").containsMatchIn(allText)
+
+        val isPenalties = containsAny(
+            lower,
+            "calci di rigore", "ai rigori", "dopo i rigori", "penalty shootout", "penalties"
+        ) || Regex("""\b(?:RIG|PEN)\b""").containsMatchIn(allText) ||
+            (Regex("""\brigori\b""", RegexOption.IGNORE_CASE).containsMatchIn(lower) && !hasGoalKeyword)
+
+        val isHalfTime = containsAny(
+            lower,
+            "fine 1° tempo", "fine 1 tempo", "fine primo tempo", "intervallo", "half-time", "half time"
+        ) || Regex("""\bHT\b""").containsMatchIn(allText)
+
+        val isSecondHalf = containsAny(
+            lower,
+            "inizio 2° tempo", "inizio 2 tempo", "inizio secondo tempo", "2° tempo", "secondo tempo",
+            "second half", "2nd half"
+        )
+
+        val isExtraTime = containsAny(
+            lower,
+            "tempi supplementari", "supplementari", "extra time"
+        ) || Regex("""\b(?:ET|SUP)\b""").containsMatchIn(allText)
+
+        val isKickoff = containsAny(
+            lower,
+            "calcio d'inizio", "calcio d’inizio", "calcio d inizio",
+            "inizio partita", "partita iniziata", "kick-off", "kick off", "match started"
+        )
+
+        val eventType = when {
+            isVarDisallowed -> MatchEventType.VAR_DISALLOWED
+            isRedCard -> MatchEventType.RED_CARD
+            hasGoalKeyword || scoreIncreased || (bracketSide != EventSide.NEUTRAL && !isFullTime && !isHalfTime && !isPenalties) -> MatchEventType.GOAL
+            isFullTime -> MatchEventType.FULLTIME
+            isPenalties -> MatchEventType.PENALTIES
+            isHalfTime -> MatchEventType.HALFTIME
+            isSecondHalf -> MatchEventType.SECOND_HALF
+            isExtraTime -> MatchEventType.EXTRA_TIME
+            isKickoff -> MatchEventType.KICKOFF
+            prevMatch == null && !hasExplicitScore && (minute == null || minute <= 2) -> MatchEventType.KICKOFF
+            prevMatch == null && finalHomeScore == 0 && finalAwayScore == 0 && (minute == null || minute <= 2) -> MatchEventType.KICKOFF
+            else -> MatchEventType.SCORE_UPDATE
+        }
+
+        val resolvedPeriod = when {
+            eventType == MatchEventType.FULLTIME || isFullTime -> MatchPeriod.FULL_TIME
+            eventType == MatchEventType.PENALTIES || isPenalties -> MatchPeriod.PENALTIES
+            eventType == MatchEventType.HALFTIME || isHalfTime -> MatchPeriod.HALF_TIME
+            eventType == MatchEventType.SECOND_HALF || isSecondHalf -> MatchPeriod.SECOND_HALF
+            isExtraTime || (minute != null && minute > 90 && addedMinute == 0) -> MatchPeriod.EXTRA_TIME
+            eventType == MatchEventType.KICKOFF -> MatchPeriod.FIRST_HALF
+            minute != null && minute >= 46 && addedMinute == 0 -> {
+                if (prevMatch?.period == MatchPeriod.EXTRA_TIME || minute > 90) {
+                    MatchPeriod.EXTRA_TIME
+                } else {
+                    MatchPeriod.SECOND_HALF
+                }
+            }
+            minute != null && minute in 1..45 -> {
+                if (prevMatch?.period == MatchPeriod.SECOND_HALF && minute >= 45) {
+                    prevMatch.period
+                } else {
+                    MatchPeriod.FIRST_HALF
+                }
+            }
+            else -> prevMatch?.period ?: MatchPeriod.FIRST_HALF
+        }
+
+        val eventSide = inferEventSide(
+            homeTeam = extraction.homeTeam,
+            awayTeam = extraction.awayTeam,
+            homeScore = finalHomeScore,
+            awayScore = finalAwayScore,
+            prevMatch = prevMatch,
+            bracketSide = bracketSide,
+            eventType = eventType,
+            bodyText = b,
+            allText = allText
+        )
+
+        val detail = extractScorerOrDetail(
+            eventType = eventType,
+            eventSide = eventSide,
+            homeTeam = extraction.homeTeam,
+            awayTeam = extraction.awayTeam,
+            body = b,
+            header = h,
+            scoreFromBody = scoreSourceFromBody
+        )
+
+        return ParsedMatchUpdate(
+            homeTeam = extraction.homeTeam,
+            awayTeam = extraction.awayTeam,
+            homeScore = finalHomeScore,
+            awayScore = finalAwayScore,
+            hasExplicitScore = hasExplicitScore,
+            minute = minute,
+            addedMinute = addedMinute,
+            period = resolvedPeriod,
+            eventType = eventType,
+            eventSide = eventSide,
+            scorerOrDetail = detail,
+            rawSummary = allText
+        )
+    }
+
+    private fun extractTeamsAndScore(segment: String): TeamScoreExtraction? {
+        if (segment.isBlank()) return null
+
+        var cleaned = segment.trim()
+        repeat(3) {
+            cleaned = leadingTagRegex.replace(cleaned, "").trim()
+        }
+
+        // Remove trailing event annotations in parentheses or after bullet/comma for team splitting
+        val strippedForMatch = stripTrailingAnnotations(cleaned)
+
+        // Pattern 1: "Home 2 - 1 Away" or "Home [2]:1 Away"
+        val m1 = scoreBetweenTeamsRegex.matchEntire(strippedForMatch)
+        if (m1 != null) {
+            val hRaw = cleanTeamName(m1.groupValues[1])
+            val s1Raw = m1.groupValues[2]
+            val s2Raw = m1.groupValues[3]
+            val aRaw = cleanTeamName(m1.groupValues[4])
+            val s1 = s1Raw.trim('[', ']').toIntOrNull()
+            val s2 = s2Raw.trim('[', ']').toIntOrNull()
+            if (hRaw.length >= 2 && aRaw.length >= 2 && s1 != null && s2 != null && s1 <= 25 && s2 <= 25) {
+                val bSide = when {
+                    s1Raw.startsWith("[") -> EventSide.HOME
+                    s2Raw.startsWith("[") -> EventSide.AWAY
+                    else -> EventSide.NEUTRAL
+                }
+                return TeamScoreExtraction(hRaw, aRaw, s1, s2, bSide)
+            }
+        }
+
+        // Pattern 2: "Home - Away 2:1" or "Home - Away" or "Home vs Away 2-1"
+        val m2 = teamsSeparatedRegex.matchEntire(strippedForMatch)
+        if (m2 != null) {
+            val hRaw = cleanTeamName(m2.groupValues[1])
+            val aRaw = cleanTeamName(m2.groupValues[2])
+            val s1Raw = m2.groupValues[3]
+            val s2Raw = m2.groupValues[4]
+            val s1 = s1Raw.trim('[', ']').toIntOrNull()
+            val s2 = s2Raw.trim('[', ']').toIntOrNull()
+            val validScore = s1 != null && s2 != null && s1 <= 25 && s2 <= 25
+            if (hRaw.length >= 2 && aRaw.length >= 2 && !looksLikeGenericPhrase(hRaw, aRaw)) {
+                val bSide = when {
+                    s1Raw.startsWith("[") -> EventSide.HOME
+                    s2Raw.startsWith("[") -> EventSide.AWAY
+                    else -> EventSide.NEUTRAL
+                }
+                return TeamScoreExtraction(
+                    homeTeam = hRaw,
+                    awayTeam = aRaw,
+                    homeScore = if (validScore) s1 else null,
+                    awayScore = if (validScore) s2 else null,
+                    bracketSide = bSide
+                )
+            }
+        }
+
+        return null
+    }
+
+    private fun stripTrailingAnnotations(text: String): String {
+        var result = text.trim()
+        // Split off secondary clauses separated by bullet, pipe, or comma if teams already before it
+        val sepIdx = listOf(" • ", " | ", ", ").mapNotNull { sep ->
+            result.indexOf(sep).takeIf { it > 3 }
+        }.minOrNull()
+        if (sepIdx != null) {
+            result = result.substring(0, sepIdx).trim()
+        }
+        // Remove trailing parenthetical minutes/status like "(68')", "(45+2')", "(HT)", "(FT)"
+        result = result.replace(
+            Regex("""\s*\((?:\d{1,3}(?:\+\d{1,2})?['’′]?|HT|FT|RIG|PEN|LIVE|VAR|ET|SUP)\)\s*$""", RegexOption.IGNORE_CASE),
+            ""
+        ).trim()
+        // Remove trailing bare minute like "68'" or "45+2'"
+        result = result.replace(
+            Regex("""\s+\d{1,3}(?:\+\d{1,2})?['’′]\s*$"""),
+            ""
+        ).trim()
+        // Remove trailing bare period code like " HT" or " FT"
+        result = result.replace(
+            Regex("""\s+(?:HT|FT|RIG|PEN|LIVE)\s*$"""),
+            ""
+        ).trim()
+        return result
+    }
+
+    private fun cleanTeamName(raw: String): String {
+        var t = raw.trim()
+        repeat(2) {
+            t = leadingTagRegex.replace(t, "").trim()
+        }
+        t = t.replace(Regex("""\s*\((?:\d{1,3}(?:\+\d{1,2})?['’′]?|HT|FT|RIG|PEN|LIVE)\)\s*$""", RegexOption.IGNORE_CASE), "")
+        t = t.replace(Regex("""\s+\d{1,3}(?:\+\d{1,2})?['’′].*$"""), "")
+        t = t.trim(':', '-', '–', '—', '•', ',', '.', '!', '(', ')')
+        return t.trim()
+    }
+
+    private fun looksLikeGenericPhrase(home: String, away: String): Boolean {
+        val hLower = home.lowercase(Locale.ROOT)
+        val aLower = away.lowercase(Locale.ROOT)
+        val stopWords = setOf(
+            "diretta", "flashscore", "livesport", "risultato", "calcio", "partita",
+            "gol annullato", "cartellino rosso", "espulsione", "fine partita"
+        )
+        return hLower in stopWords || aLower in stopWords
+    }
+
+    private fun extractStandaloneScore(text: String): Triple<Int, Int, EventSide>? {
+        if (text.isBlank()) return null
+        for (match in standaloneScoreRegex.findAll(text)) {
+            val start = match.range.first
+            val prefix = text.substring(0, start)
+            if (timePrefixGuardRegex.containsMatchIn(prefix)) continue
+
+            val s1Raw = match.groupValues[1]
+            val s2Raw = match.groupValues[2]
+            val s1 = s1Raw.trim('[', ']').toIntOrNull() ?: continue
+            val s2 = s2Raw.trim('[', ']').toIntOrNull() ?: continue
+            if (s1 in 0..25 && s2 in 0..25) {
+                val bSide = when {
+                    s1Raw.startsWith("[") -> EventSide.HOME
+                    s2Raw.startsWith("[") -> EventSide.AWAY
+                    else -> EventSide.NEUTRAL
+                }
+                return Triple(s1, s2, bSide)
+            }
+        }
+        return null
+    }
+
+    private fun extractMinuteAndAdded(text: String): Pair<Int?, Int> {
+        val addedMatch = addedMinuteRegex.find(text)
+        if (addedMatch != null) {
+            val base = addedMatch.groupValues[1].toIntOrNull()
+            val added = addedMatch.groupValues[2].toIntOrNull() ?: 0
+            if (base != null && base in 1..130 && added in 1..30) {
+                return base to added
+            }
+        }
+        for (regMatch in regularMinuteRegex.findAll(text)) {
+            val min = regMatch.groupValues[1].toIntOrNull()
+            if (min != null && min in 1..130) {
+                return min to 0
+            }
+        }
+        return null to 0
+    }
+
+    private fun containsGoalKeyword(lower: String): Boolean {
+        if (lower.contains("⚽") || lower.contains("autogol") || lower.contains("own goal")) return true
+        if (Regex("""\b(?:gol|goal|rete)\b""", RegexOption.IGNORE_CASE).containsMatchIn(lower)) {
+            return !containsAny(lower, "gol annullato", "rete annullata", "no goal", "no gol", "disallowed")
+        }
+        return false
+    }
+
+    private fun containsAny(lower: String, vararg terms: String): Boolean {
+        return terms.any { lower.contains(it) }
+    }
+
+    private fun findMatchingExisting(
+        homeTeam: String,
+        awayTeam: String,
+        existingMatches: Collection<LiveMatch>
+    ): LiveMatch? {
+        if (existingMatches.isEmpty()) return null
+        val hSlug = TeamAliasRegistry.canonicalMatchSlug(homeTeam)
+        val aSlug = TeamAliasRegistry.canonicalMatchSlug(awayTeam)
+        return existingMatches.firstOrNull { m ->
+            TeamAliasRegistry.canonicalMatchSlug(m.homeTeam) == hSlug &&
+                TeamAliasRegistry.canonicalMatchSlug(m.awayTeam) == aSlug
+        }
+    }
+
+    private fun inferEventSide(
+        homeTeam: String,
+        awayTeam: String,
+        homeScore: Int,
+        awayScore: Int,
+        prevMatch: LiveMatch?,
+        bracketSide: EventSide,
+        eventType: MatchEventType,
+        bodyText: String,
+        allText: String
+    ): EventSide {
+        if (prevMatch != null) {
+            if (homeScore > prevMatch.homeScore && awayScore == prevMatch.awayScore) return EventSide.HOME
+            if (awayScore > prevMatch.awayScore && homeScore == prevMatch.homeScore) return EventSide.AWAY
+            if (homeScore < prevMatch.homeScore && awayScore == prevMatch.awayScore) return EventSide.HOME
+            if (awayScore < prevMatch.awayScore && homeScore == prevMatch.homeScore) return EventSide.AWAY
+        }
+        if (bracketSide != EventSide.NEUTRAL) return bracketSide
+
+        // Check explicit team mention inside event body or "(Team)" tag
+        val homeTokens = teamSearchTokens(homeTeam)
+        val awayTokens = teamSearchTokens(awayTeam)
+        val bodyLower = bodyText.lowercase(Locale.ROOT)
+
+        val homeInBody = homeTokens.any { token -> Regex("""\b${Regex.escape(token)}\b""").containsMatchIn(bodyLower) }
+        val awayInBody = awayTokens.any { token -> Regex("""\b${Regex.escape(token)}\b""").containsMatchIn(bodyLower) }
+        if (homeInBody && !awayInBody) return EventSide.HOME
+        if (awayInBody && !homeInBody) return EventSide.AWAY
+
+        // Check "GOL Inter!" prefix in header
+        val allLower = allText.lowercase(Locale.ROOT)
+        val tagPatternHome = homeTokens.any { token ->
+            Regex("""(?:gol!?|goal!?|espulsione|red card)\s+(?:\w+\s+)?${Regex.escape(token)}\b""").containsMatchIn(allLower)
+        }
+        val tagPatternAway = awayTokens.any { token ->
+            Regex("""(?:gol!?|goal!?|espulsione|red card)\s+(?:\w+\s+)?${Regex.escape(token)}\b""").containsMatchIn(allLower)
+        }
+        if (tagPatternHome && !tagPatternAway) return EventSide.HOME
+        if (tagPatternAway && !tagPatternHome) return EventSide.AWAY
+
+        if (prevMatch == null && eventType == MatchEventType.GOAL) {
+            if (homeScore > 0 && awayScore == 0) return EventSide.HOME
+            if (awayScore > 0 && homeScore == 0) return EventSide.AWAY
+        }
+
+        return EventSide.NEUTRAL
+    }
+
+    private fun teamSearchTokens(teamName: String): List<String> {
+        val raw = teamName.trim().lowercase(Locale.ROOT)
+        val alias = TeamAliasRegistry.resolveSearchAlias(teamName).lowercase(Locale.ROOT)
+        val tokens = LinkedHashSet<String>()
+        if (raw.length >= 3) tokens.add(raw)
+        if (alias.length >= 3) tokens.add(alias)
+        raw.split(Regex("\\s+")).filter { it.length >= 4 }.forEach { tokens.add(it) }
+        return tokens.toList()
+    }
+
+    private fun extractScorerOrDetail(
+        eventType: MatchEventType,
+        eventSide: EventSide,
+        homeTeam: String,
+        awayTeam: String,
+        body: String,
+        header: String,
+        scoreFromBody: Boolean
+    ): String {
+        val candidateSource = body.ifBlank {
+            if (scoreFromBody) "" else header
+        }
+        var cleaned = candidateSource
+
+        // Remove team pair and score if present in candidate
+        if (cleaned.isNotBlank()) {
+            cleaned = cleaned.replace(homeTeam, "", ignoreCase = true)
+            cleaned = cleaned.replace(awayTeam, "", ignoreCase = true)
+            cleaned = cleaned.replace(standaloneScoreRegex, "")
+            cleaned = cleaned.replace(addedMinuteRegex, "")
+            cleaned = cleaned.replace(regularMinuteRegex, "")
+            cleaned = cleaned.replace(Regex("""[⚽🟥❌▶️⏸️🏁⏱️🎯]"""), "")
+            cleaned = cleaned.replace(
+                Regex(
+                    """\b(?:gol!?|goal!?|rete!?|espulsione|cartellino\s+rosso|red\s+card|sent\s+off|gol\s+annullato|annullato|disallowed|no\s+goal|var|calcio\s+d['’]?inizio|kick[\s-]?off|fine\s+1°?\s*tempo|intervallo|half[\s-]?time|inizio\s+2°?\s*tempo|second\s+half|fine\s+partita|risultato\s+finale|full[\s-]?time|tempi\s+supplementari|extra\s+time|calci\s+di\s+rigore|penalties|live)\b""",
+                    RegexOption.IGNORE_CASE
+                ),
+                ""
+            )
+            cleaned = cleaned.replace(Regex("""\(\s*\)"""), "")
+            cleaned = cleaned.replace(Regex("""\s+"""), " ")
+                .trim(' ', ':', '-', '–', '—', '•', ',', '.', '!', '(', ')')
+        }
+
+        // Preserve concise "(Rig.)" or "(Aut.)" tags if stripped or present
+        val hasPenaltyTag = Regex("""\((?:rig\.?|pen\.?)\)|\brigore\b|\bpenalty\b""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(candidateSource)
+        val hasOwnGoalTag = Regex("""\b(?:autogol|own\s+goal|aut\.?)\b""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(candidateSource)
+
+        val sideTeam = when (eventSide) {
+            EventSide.HOME -> homeTeam
+            EventSide.AWAY -> awayTeam
+            EventSide.NEUTRAL -> ""
+        }
+
+        return when (eventType) {
+            MatchEventType.GOAL -> {
+                val base = if (cleaned.length >= 2) cleaned else if (sideTeam.isNotBlank()) "Gol $sideTeam" else "Gol!"
+                val suffix = when {
+                    hasOwnGoalTag && !base.contains("autogol", true) && !base.contains("own", true) -> " (Aut.)"
+                    hasPenaltyTag && !base.contains("rig", true) && !base.contains("pen", true) -> " (Rig.)"
+                    else -> ""
+                }
+                (base + suffix).trim()
+            }
+            MatchEventType.VAR_DISALLOWED -> {
+                if (cleaned.length >= 2) "Gol annullato VAR ($cleaned)" else "Gol annullato (VAR)"
+            }
+            MatchEventType.RED_CARD -> {
+                if (cleaned.length >= 2) "Espulsione $cleaned" else if (sideTeam.isNotBlank()) "Espulsione $sideTeam" else "Cartellino rosso"
+            }
+            MatchEventType.KICKOFF -> "Calcio d'inizio"
+            MatchEventType.HALFTIME -> "Fine 1° tempo"
+            MatchEventType.SECOND_HALF -> "Inizio 2° tempo"
+            MatchEventType.EXTRA_TIME -> "Tempi supplementari"
+            MatchEventType.PENALTIES -> "Calci di rigore"
+            MatchEventType.FULLTIME -> "Fine partita"
+            MatchEventType.SCORE_UPDATE -> if (cleaned.length >= 2) cleaned else "Aggiornamento live"
+        }
+    }
+}

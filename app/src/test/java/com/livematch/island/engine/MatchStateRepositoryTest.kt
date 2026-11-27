@@ -1,0 +1,153 @@
+package com.livematch.island.engine
+
+import com.livematch.island.model.EventSide
+import com.livematch.island.model.MatchEventType
+import com.livematch.island.model.MatchPeriod
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+class MatchStateRepositoryTest {
+
+    @Before
+    fun setup() {
+        MatchStateRepository.resetForTests()
+    }
+
+    @Test
+    fun `enriches goal within 90s with scorer without duplicating event or re-triggering highlight`() {
+        val t0 = 1_000_000L
+        val kickoff = DirettaNotificationParser.parseNotification(
+            title = "Inter - Milan",
+            text = "1' Calcio d'inizio"
+        ).first()
+        MatchStateRepository.ingestParsedUpdate(kickoff, nowMs = t0)
+
+        // Stage 1: instant goal notification without scorer
+        val goalNoScorer = DirettaNotificationParser.parseNotification(
+            title = "GOL! Inter 1 - 0 Milan",
+            text = "68'",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).first()
+        val res1 = MatchStateRepository.ingestParsedUpdate(goalNoScorer, nowMs = t0 + 10_000L, goalHighlightDurationMs = 6000L)
+        assertTrue(res1.changed)
+        assertTrue(res1.goalHighlightTriggered)
+        assertEquals(2, res1.match.timeline.size)
+
+        // Stage 2: enrichment 12s later (same score 1-0, now includes scorer)
+        val goalWithScorer = DirettaNotificationParser.parseNotification(
+            title = "Inter - Milan 1:0",
+            text = "⚽ 68' Lautaro Martinez",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).first()
+        val res2 = MatchStateRepository.ingestParsedUpdate(goalWithScorer, nowMs = t0 + 22_000L, goalHighlightDurationMs = 6000L)
+        assertTrue(res2.changed)
+        assertTrue(res2.isEnrichmentOnly)
+        assertFalse(res2.goalHighlightTriggered)
+        assertEquals(2, res2.match.timeline.size) // NO duplicate event added!
+        assertEquals(MatchEventType.GOAL, res2.match.timeline.first().type)
+        assertTrue(res2.match.timeline.first().description.contains("Lautaro Martinez"))
+    }
+
+    @Test
+    fun `VAR disallowed cancels goal highlight and reduces score`() {
+        val t0 = 2_000_000L
+        val goal = DirettaNotificationParser.parseNotification(
+            title = "GOL! Inter 2 - 1 Milan",
+            text = "70' Thuram"
+        ).first()
+        val goalRes = MatchStateRepository.ingestParsedUpdate(goal, nowMs = t0, goalHighlightDurationMs = 6000L)
+        assertTrue(goalRes.match.isGoalHighlightActive(t0 + 1000L))
+
+        val varUpdate = DirettaNotificationParser.parseNotification(
+            title = "Inter - Milan 1:1",
+            text = "❌ 71' Gol annullato (VAR)",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).first()
+        val varRes = MatchStateRepository.ingestParsedUpdate(varUpdate, nowMs = t0 + 2000L)
+
+        assertEquals(1, varRes.match.homeScore)
+        assertEquals(1, varRes.match.awayScore)
+        assertNull(varRes.match.goalHighlightSide)
+        assertFalse(varRes.match.isGoalHighlightActive(t0 + 2500L))
+        assertEquals(MatchEventType.VAR_DISALLOWED, varRes.match.timeline.first().type)
+    }
+
+    @Test
+    fun `manages multiple matches and cycles active match cleanly`() {
+        val t0 = 3_000_000L
+        val m1 = DirettaNotificationParser.parseNotification("Inter 1 - 0 Milan", "22' Gol!").first()
+        val m2 = DirettaNotificationParser.parseNotification("Real Madrid 2 - 1 Barcellona", "41' Gol!").first()
+
+        MatchStateRepository.ingestParsedUpdate(m1, nowMs = t0)
+        MatchStateRepository.ingestParsedUpdate(m2, nowMs = t0 + 1000L)
+
+        val all = MatchStateRepository.getSnapshotMatches()
+        assertEquals(2, all.size)
+
+        val firstActive = MatchStateRepository.getActiveMatch()
+        assertNotNull(firstActive)
+
+        val cycled = MatchStateRepository.cycleActiveMatch()
+        assertNotNull(cycled)
+        assertTrue(cycled!!.id != firstActive!!.id)
+
+        val cycledBack = MatchStateRepository.cycleActiveMatch()
+        assertEquals(firstActive.id, cycledBack?.id)
+    }
+
+    @Test
+    fun `aliases resolve to the same live match`() {
+        val t0 = 4_000_000L
+        val u1 = DirettaNotificationParser.parseNotification("Inter - Milan", "1' Calcio d'inizio").first()
+        MatchStateRepository.ingestParsedUpdate(u1, nowMs = t0)
+
+        val u2 = DirettaNotificationParser.parseNotification(
+            title = "Inter Milan 1 - 0 AC Milan",
+            text = "33' Gol! Barella",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).first()
+        MatchStateRepository.ingestParsedUpdate(u2, nowMs = t0 + 5000L)
+
+        assertEquals(1, MatchStateRepository.getSnapshotMatches().size)
+        assertEquals(1, MatchStateRepository.getSnapshotMatches().first().homeScore)
+    }
+
+    @Test
+    fun `full-time matches expire after 5 minutes retention`() {
+        val t0 = 5_000_000L
+        val ft = DirettaNotificationParser.parseNotification("Inter 2 - 1 Milan", "FT • Fine partita").first()
+        MatchStateRepository.ingestParsedUpdate(ft, nowMs = t0)
+
+        val earlyCleanup = MatchStateRepository.cleanupExpiredFullTimeMatches(t0 + 299_000L)
+        assertTrue(earlyCleanup.isEmpty())
+        assertEquals(1, MatchStateRepository.getSnapshotMatches().size)
+
+        val expiredCleanup = MatchStateRepository.cleanupExpiredFullTimeMatches(t0 + 300_000L)
+        assertEquals(1, expiredCleanup.size)
+        assertTrue(MatchStateRepository.getSnapshotMatches().isEmpty())
+    }
+
+    @Test
+    fun `serializes and deserializes state snapshot cleanly`() {
+        val t0 = 6_000_000L
+        val u1 = DirettaNotificationParser.parseNotification("Roma 2 - 0 Lazio", "55' Gol! Pellegrini").first()
+        MatchStateRepository.ingestParsedUpdate(u1, nowMs = t0)
+
+        val json = MatchStateRepository.serializeToJson(
+            MatchStateRepository.getSnapshotMatches(),
+            MatchStateRepository.activeMatchId.value
+        )
+        val (restored, activeId) = MatchStateRepository.deserializeFromJson(json)
+        assertEquals(1, restored.size)
+        assertEquals(activeId, restored.first().id)
+        assertEquals("Roma", restored.first().homeTeam)
+        assertEquals(2, restored.first().homeScore)
+        assertEquals(MatchPeriod.SECOND_HALF, restored.first().period)
+        assertEquals(EventSide.HOME, restored.first().timeline.first().side)
+    }
+}

@@ -1,0 +1,828 @@
+package com.livematch.island.ui
+
+import android.graphics.Bitmap
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.livematch.island.AppPreferences
+import com.livematch.island.crests.TeamCrestRepository
+import com.livematch.island.engine.ClockDisplay
+import com.livematch.island.engine.DirettaListenerService
+import com.livematch.island.engine.MatchClock
+import com.livematch.island.engine.MatchSimulator
+import com.livematch.island.engine.MatchStateRepository
+import com.livematch.island.island.MatchIslandForegroundService
+import com.livematch.island.model.EventSide
+import com.livematch.island.model.LiveMatch
+import com.livematch.island.model.MatchEvent
+import com.livematch.island.model.MatchEventType
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun HomeScreen(
+    font: FontFamily
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+
+    val matches by MatchStateRepository.matches.collectAsState()
+    val activeMatchId by MatchStateRepository.activeMatchId.collectAsState()
+    val activeMatch = remember(matches, activeMatchId) {
+        matches.firstOrNull { it.id == activeMatchId } ?: matches.firstOrNull()
+    }
+
+    val serviceConnected by DirettaListenerService.isServiceConnected.collectAsState()
+    val rightNoCrestFallback by AppPreferences.rightSideNoCrestFallback.collectAsState()
+    val shaderStatus by LiquidGlassDiagnostics.shaderStatus.collectAsState()
+    val shaderSafeMode by AppPreferences.shaderSafeMode.collectAsState()
+    val shaderFailed = shaderSafeMode ||
+        (shaderStatus != "AGSL Vogel16 OK" && shaderStatus != "AGSL non inizializzato")
+
+    var showSettingsSheet by remember { mutableStateOf(false) }
+
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(activeMatch?.id, activeMatch?.updatedAtMs) {
+        while (isActive) {
+            nowMs = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
+
+    val homeTeamName = activeMatch?.homeTeam ?: "Inter"
+    val awayTeamName = activeMatch?.awayTeam ?: "Milan"
+
+    val homeCrestBitmap by produceState<Bitmap?>(
+        initialValue = TeamCrestRepository.getOrGenerateFallbackInstant(homeTeamName).bitmap,
+        key1 = homeTeamName
+    ) {
+        value = TeamCrestRepository.getOrFetchCrest(context, homeTeamName).bitmap
+    }
+    val awayCrestBitmap by produceState<Bitmap?>(
+        initialValue = TeamCrestRepository.getOrGenerateFallbackInstant(awayTeamName).bitmap,
+        key1 = awayTeamName
+    ) {
+        value = TeamCrestRepository.getOrFetchCrest(context, awayTeamName).bitmap
+    }
+
+    var rootTopLeft by remember { mutableStateOf(Offset.Zero) }
+    var topBarBounds by remember { mutableStateOf(Rect.Zero) }
+    var menuBtnBounds by remember { mutableStateOf(Rect.Zero) }
+    var pillPreviewBounds by remember { mutableStateOf(Rect.Zero) }
+    var heroCardBounds by remember { mutableStateOf(Rect.Zero) }
+    var simPanelBounds by remember { mutableStateOf(Rect.Zero) }
+
+    val menuInteraction = remember { MutableInteractionSource() }
+    val menuPressed by menuInteraction.collectIsPressedAsState()
+
+    val renderEffect = rememberLiquidGlassRenderEffect(
+        shape0 = if (topBarBounds.isEmpty) GlassShapeSpec() else GlassShapeSpec(topBarBounds.translate(-rootTopLeft.x, -rootTopLeft.y), with(density) { 26.dp.toPx() }, 1.0f),
+        shape1 = if (menuBtnBounds.isEmpty) GlassShapeSpec() else GlassShapeSpec(menuBtnBounds.translate(-rootTopLeft.x, -rootTopLeft.y), with(density) { 24.dp.toPx() }, if (menuPressed) 1.5f else 1.0f),
+        shape2 = if (pillPreviewBounds.isEmpty) GlassShapeSpec() else GlassShapeSpec(pillPreviewBounds.translate(-rootTopLeft.x, -rootTopLeft.y), with(density) { 28.dp.toPx() }, 1.25f),
+        shape3 = if (heroCardBounds.isEmpty) GlassShapeSpec() else GlassShapeSpec(heroCardBounds.translate(-rootTopLeft.x, -rootTopLeft.y), with(density) { 28.dp.toPx() }, 1.0f),
+        shape4 = if (simPanelBounds.isEmpty) GlassShapeSpec() else GlassShapeSpec(simPanelBounds.translate(-rootTopLeft.x, -rootTopLeft.y), with(density) { 26.dp.toPx() }, 1.0f),
+        densityPx = density.density
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { rootTopLeft = it.boundsInRoot().topLeft }
+    ) {
+        // Layer 0: Sfondo sotto AGSL Liquid Glass (testi e stemmi sopra restano nitidissimi)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { this.renderEffect = renderEffect }
+        ) {
+            LiquidFootballBackdrop(
+                homeAccentHex = activeMatch?.homeColorHex ?: "#2563EB",
+                awayAccentHex = activeMatch?.awayColorHex ?: "#EF4444"
+            )
+        }
+
+        // Layer 1: UI completamente nitida
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = 12.dp)
+        ) {
+            // Top Bar + Hamburger Menu
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .reportBoundsInRoot { topBarBounds = it }
+                        .iosGlassFallbackSurface(shaderFailed, RoundedCornerShape(26.dp), tintAlpha = 0.44f)
+                        .iosGlassSurfaceBorder(RoundedCornerShape(26.dp))
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(if (serviceConnected) Color(0xFF22C55E) else Color(0xFFF59E0B))
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = "LiveMatch Island",
+                            fontFamily = font,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 17.sp,
+                            letterSpacing = (-0.4).sp,
+                            color = Color.White
+                        )
+                        Text(
+                            text = if (serviceConnected) "Diretta Listener Attivo" else "Tocca menu per riagganciare",
+                            fontFamily = font,
+                            fontSize = 11.sp,
+                            color = Color(0xFF94A3B8)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.width(10.dp))
+
+                // Top-Right Hamburger Menu Button
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .reportBoundsInRoot { menuBtnBounds = it }
+                        .iosGlassFallbackSurface(shaderFailed, CircleShape, tintAlpha = 0.48f)
+                        .iosGlassSurfaceBorder(CircleShape, elevated = true, pressed = menuPressed)
+                        .clickable(
+                            interactionSource = menuInteraction,
+                            indication = null,
+                            onClick = { showSettingsSheet = true }
+                        )
+                ) {
+                    HamburgerGlyph()
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            // Anteprima Live della Pillola Chiusa HyperOS 3 attorno al foro fotocamera
+            Text(
+                text = "ANTEPRIMA PILLOLA CHIUSA HYPERISLAND",
+                fontFamily = font,
+                fontWeight = FontWeight.Bold,
+                fontSize = 10.5.sp,
+                letterSpacing = 0.8.sp,
+                color = Color(0xFF94A3B8),
+                modifier = Modifier.padding(start = 6.dp, bottom = 6.dp)
+            )
+            ClosedPillPreview(
+                match = activeMatch,
+                homeCrest = homeCrestBitmap,
+                awayCrest = awayCrestBitmap,
+                rightNoCrestFallback = rightNoCrestFallback,
+                nowMs = nowMs,
+                font = font,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .reportBoundsInRoot { pillPreviewBounds = it }
+            )
+
+            // Selettore rapido Multi-Partita a chip scorrevoli
+            if (matches.isNotEmpty()) {
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    matches.forEach { m ->
+                        val selected = m.id == activeMatch?.id
+                        val clk = MatchClock.computeDisplay(m, nowMs)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    if (selected) Color(0xFF2563EB).copy(alpha = 0.42f)
+                                    else Color.White.copy(alpha = 0.08f)
+                                )
+                                .border(
+                                    1.dp,
+                                    if (selected) Color(0xFF60A5FA) else Color.White.copy(alpha = 0.22f),
+                                    RoundedCornerShape(50)
+                                )
+                                .clickable {
+                                    MatchStateRepository.switchActiveMatch(m.id)
+                                    MatchIslandForegroundService.syncNow(
+                                        context = context,
+                                        forceFloat = false,
+                                        isCriticalEvent = true,
+                                        forceNotify = true
+                                    )
+                                }
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = "${m.homeCode} ${m.homeScore}-${m.awayScore} ${m.awayCode} • ${clk.label}",
+                                fontFamily = font,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = 12.sp,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // Hero Card Partita Attiva
+            ActiveMatchHeroCard(
+                match = activeMatch,
+                homeCrest = homeCrestBitmap,
+                awayCrest = awayCrestBitmap,
+                nowMs = nowMs,
+                shaderFailed = shaderFailed,
+                font = font,
+                onBounds = { heroCardBounds = it },
+                onCloseMatch = { matchId ->
+                    MatchStateRepository.removeMatch(matchId)
+                    MatchIslandForegroundService.syncNow(context, forceFloat = false)
+                }
+            )
+
+            Spacer(Modifier.height(16.dp))
+
+            // Pannello Simulazione Test
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .reportBoundsInRoot { simPanelBounds = it }
+                    .iosGlassFallbackSurface(shaderFailed, RoundedCornerShape(26.dp), tintAlpha = 0.46f)
+                    .iosGlassSurfaceBorder(RoundedCornerShape(26.dp))
+                    .padding(16.dp)
+            ) {
+                Text(
+                    text = "MODALITÀ SIMULAZIONE TEST",
+                    fontFamily = font,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp,
+                    letterSpacing = 0.8.sp,
+                    color = Color(0xFF94A3B8)
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Simula eventi reali Diretta su HyperIsland (incluso multi-match e switch in pillola).",
+                    fontFamily = font,
+                    fontSize = 12.sp,
+                    color = Color(0xFFCBD5E1)
+                )
+                Spacer(Modifier.height(12.dp))
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    SimButton("Simula Inizio", Color(0xFF0EA5E9), font) {
+                        MatchSimulator.simulateKickoff(context, scope)
+                    }
+                    SimButton("Simula Gol Casa", Color(0xFF22C55E), font) {
+                        MatchSimulator.simulateGoalHome(context, scope)
+                    }
+                    SimButton("Simula Gol Ospite", Color(0xFF10B981), font) {
+                        MatchSimulator.simulateGoalAway(context, scope)
+                    }
+                    SimButton("Simula Rosso", Color(0xFFEF4444), font) {
+                        MatchSimulator.simulateRedCard(context, scope)
+                    }
+                    SimButton("Simula VAR", Color(0xFFF59E0B), font) {
+                        MatchSimulator.simulateVarDisallowed(context, scope)
+                    }
+                    SimButton("Simula HT", Color(0xFF6366F1), font) {
+                        MatchSimulator.simulateHalfTime(context, scope)
+                    }
+                    SimButton("Simula Fine", Color(0xFF64748B), font) {
+                        MatchSimulator.simulateFullTime(context, scope)
+                    }
+                    SimButton("Simula 2ª Partita", Color(0xFFEC4899), font) {
+                        MatchSimulator.simulateSecondMatch(context, scope)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+
+    if (showSettingsSheet) {
+        SettingsDiagnosticsSheet(
+            font = font,
+            onDismiss = { showSettingsSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun ClosedPillPreview(
+    match: LiveMatch?,
+    homeCrest: Bitmap?,
+    awayCrest: Bitmap?,
+    rightNoCrestFallback: Boolean,
+    nowMs: Long,
+    font: FontFamily,
+    modifier: Modifier = Modifier
+) {
+    val isHighlight = match?.isGoalHighlightActive(nowMs) == true
+    val homeHl = isHighlight && match?.goalHighlightSide == EventSide.HOME
+    val awayHl = isHighlight && match?.goalHighlightSide == EventSide.AWAY
+    val clockLabel = if (match != null) MatchClock.computeDisplay(match, nowMs).label else "74'"
+
+    val hlColorHex = when {
+        awayHl -> match?.awayColorHex ?: "#22C55E"
+        homeHl -> match?.homeColorHex ?: "#22C55E"
+        else -> "#38BDF8"
+    }
+    val parsedHlColor = remember(hlColorHex) {
+        runCatching { Color(android.graphics.Color.parseColor(hlColorHex)) }
+            .getOrDefault(Color(0xFF38BDF8))
+    }
+    val borderColor by animateColorAsState(
+        targetValue = if (isHighlight) parsedHlColor else Color.White.copy(alpha = 0.28f),
+        label = "pillBorder"
+    )
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(Color(0xF005070E))
+            .border(1.4.dp, borderColor, RoundedCornerShape(50))
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            CrestImage(bitmap = homeCrest, size = 26.dp)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = when {
+                    homeHl -> "GOL!"
+                    match != null -> match.homeScore.toString()
+                    else -> "2"
+                },
+                fontFamily = font,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 16.sp,
+                color = if (homeHl) parsedHlColor else Color.White
+            )
+
+            Spacer(Modifier.width(14.dp))
+
+            // Camera Punch-Hole Simulation
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black)
+                    .border(1.dp, Color(0xFF1E293B), CircleShape)
+            )
+
+            Spacer(Modifier.width(14.dp))
+
+            if (rightNoCrestFallback) {
+                val rightText = if (awayHl) {
+                    "GOL! • $clockLabel"
+                } else {
+                    "${match?.awayScore ?: 1} • $clockLabel"
+                }
+                Text(
+                    text = rightText,
+                    fontFamily = font,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 15.sp,
+                    color = if (awayHl) parsedHlColor else Color.White
+                )
+            } else {
+                Text(
+                    text = when {
+                        awayHl -> "GOL!"
+                        match != null -> match.awayScore.toString()
+                        else -> "1"
+                    },
+                    fontFamily = font,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 16.sp,
+                    color = if (awayHl) parsedHlColor else Color.White
+                )
+                Spacer(Modifier.width(8.dp))
+                CrestImage(bitmap = awayCrest, size = 26.dp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveMatchHeroCard(
+    match: LiveMatch?,
+    homeCrest: Bitmap?,
+    awayCrest: Bitmap?,
+    nowMs: Long,
+    shaderFailed: Boolean,
+    font: FontFamily,
+    onBounds: (Rect) -> Unit,
+    onCloseMatch: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .reportBoundsInRoot(onBounds)
+            .iosGlassFallbackSurface(shaderFailed, RoundedCornerShape(28.dp), tintAlpha = 0.46f)
+            .iosGlassSurfaceBorder(RoundedCornerShape(28.dp), elevated = true)
+            .padding(18.dp)
+    ) {
+        if (match == null) {
+            Text(
+                text = "In attesa di una partita live",
+                fontFamily = font,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+                color = Color.White
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Ricevi una notifica da Diretta / Flashscore oppure premi un pulsante nel Pannello Simulazione qui sotto per vedere subito la pillola su HyperIsland.",
+                fontFamily = font,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                color = Color(0xFFCBD5E1)
+            )
+            return@Column
+        }
+
+        val clock: ClockDisplay = MatchClock.computeDisplay(match, nowMs)
+        val progressFraction = (clock.progress.toFloat() / clock.maxProgress.coerceAtLeast(1).toFloat())
+            .coerceIn(0f, 1f)
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            // Home Team
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.weight(1f)
+            ) {
+                CrestImage(bitmap = homeCrest, size = 58.dp)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = match.homeTeam,
+                    fontFamily = font,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = match.homeCode,
+                    fontFamily = font,
+                    fontSize = 11.sp,
+                    color = Color(0xFF94A3B8)
+                )
+            }
+
+            // Center Scoreboard
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(horizontal = 10.dp)
+            ) {
+                Text(
+                    text = "${match.homeScore} - ${match.awayScore}",
+                    fontFamily = font,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 36.sp,
+                    letterSpacing = (-0.5).sp,
+                    color = Color.White
+                )
+                Spacer(Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (match.isGoalHighlightActive(nowMs)) {
+                                Color(0xFF22C55E).copy(alpha = 0.34f)
+                            } else {
+                                Color(0xFF22C55E).copy(alpha = 0.18f)
+                            }
+                        )
+                        .border(0.9.dp, Color(0xFF4ADE80), RoundedCornerShape(50))
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = if (match.isGoalHighlightActive(nowMs)) "GOL! • ${clock.label}" else clock.label,
+                        fontFamily = font,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = Color(0xFF86EFAC)
+                    )
+                }
+            }
+
+            // Away Team
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.weight(1f)
+            ) {
+                CrestImage(bitmap = awayCrest, size = 58.dp)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = match.awayTeam,
+                    fontFamily = font,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = match.awayCode,
+                    fontFamily = font,
+                    fontSize = 11.sp,
+                    color = Color(0xFF94A3B8)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        // Match Progress Bar
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color.White.copy(alpha = 0.12f))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(progressFraction)
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(Color(0xFF38BDF8), Color(0xFF22C55E))
+                        )
+                    )
+            )
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        // Timeline Events
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "CRONOLOGIA EVENTI DIRETTA",
+                fontFamily = font,
+                fontWeight = FontWeight.Bold,
+                fontSize = 10.5.sp,
+                letterSpacing = 0.7.sp,
+                color = Color(0xFF94A3B8)
+            )
+            Text(
+                text = "Chiudi",
+                fontFamily = font,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.sp,
+                color = Color(0xFFFCA5A5),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xFFEF4444).copy(alpha = 0.18f))
+                    .clickable { onCloseMatch(match.id) }
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            match.timeline.take(8).forEach { ev ->
+                TimelineEventRow(event = ev, match = match, font = font)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimelineEventRow(
+    event: MatchEvent,
+    match: LiveMatch,
+    font: FontFamily
+) {
+    val sideTag = when (event.side) {
+        EventSide.HOME -> match.homeCode
+        EventSide.AWAY -> match.awayCode
+        EventSide.NEUTRAL -> "LIVE"
+    }
+    val accent = when (event.type) {
+        MatchEventType.GOAL -> Color(0xFF4ADE80)
+        MatchEventType.VAR_DISALLOWED -> Color(0xFFFBBF24)
+        MatchEventType.RED_CARD -> Color(0xFFF87171)
+        else -> Color(0xFF93C5FD)
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.White.copy(alpha = 0.06f))
+            .padding(horizontal = 10.dp, vertical = 7.dp)
+    ) {
+        Text(
+            text = event.minuteDisplay.ifBlank { "•" },
+            fontFamily = font,
+            fontWeight = FontWeight.Bold,
+            fontSize = 12.sp,
+            color = accent,
+            modifier = Modifier.width(44.dp)
+        )
+        Text(
+            text = "${event.type.iconEmoji} ${event.description}",
+            fontFamily = font,
+            fontWeight = FontWeight.Medium,
+            fontSize = 12.5.sp,
+            color = Color.White,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = sideTag,
+            fontFamily = font,
+            fontWeight = FontWeight.Bold,
+            fontSize = 10.5.sp,
+            color = Color(0xFFCBD5E1)
+        )
+    }
+}
+
+@Composable
+private fun CrestImage(bitmap: Bitmap?, size: Dp) {
+    val imageBitmap = remember(bitmap) {
+        bitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }?.asImageBitmap()
+    }
+    if (imageBitmap != null) {
+        Image(
+            bitmap = imageBitmap,
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            filterQuality = FilterQuality.High,
+            modifier = Modifier.size(size)
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.14f))
+        )
+    }
+}
+
+@Composable
+private fun SimButton(
+    label: String,
+    accent: Color,
+    font: FontFamily,
+    onClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 560f),
+        label = "simScale"
+    )
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .iosGlassSurfaceBorder(
+                shape = RoundedCornerShape(50),
+                elevated = false,
+                pressed = pressed,
+                tintColor = accent.copy(alpha = 0.24f)
+            )
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 13.dp, vertical = 9.dp)
+    ) {
+        Text(
+            text = label,
+            fontFamily = font,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 12.sp,
+            color = Color.White
+        )
+    }
+}
+
+@Composable
+private fun HamburgerGlyph() {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        repeat(3) {
+            Box(
+                modifier = Modifier
+                    .size(width = 18.dp, height = 2.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White)
+            )
+        }
+    }
+}
