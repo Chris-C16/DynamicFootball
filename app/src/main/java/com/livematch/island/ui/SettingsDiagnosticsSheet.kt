@@ -123,7 +123,7 @@ fun SettingsDiagnosticsSheet(
                     match = active,
                     nowMs = now,
                     rightSideNoCrestFallback = rightNoCrest,
-                    enableFloat = active.isGoalHighlightActive(now),
+                    enableFloat = false,
                     totalMatchCount = activeMatches.size,
                     pillDisplayMode = pillDisplayMode
                 ).jsonString

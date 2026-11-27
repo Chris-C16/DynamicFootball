@@ -161,15 +161,17 @@ class MatchIslandForegroundService : Service() {
 
     private fun ensureForegroundStarted() {
         if (isForegroundActive) return
-        val placeholder = notifier.buildInstantForegroundPlaceholder()
+        val active = MatchStateRepository.getActiveMatch()
+        val count = MatchStateRepository.getSnapshotMatches().size
+        val initialNotif = notifier.buildInstantForegroundNotification(active, count)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 MatchIslandNotifier.NOTIFICATION_ID,
-                placeholder,
+                initialNotif,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             )
         } else {
-            startForeground(MatchIslandNotifier.NOTIFICATION_ID, placeholder)
+            startForeground(MatchIslandNotifier.NOTIFICATION_ID, initialNotif)
         }
         isForegroundActive = true
     }
@@ -229,13 +231,13 @@ class MatchIslandForegroundService : Service() {
             val refreshedActive = MatchStateRepository.getActiveMatch() ?: return@launch
             val count = MatchStateRepository.getSnapshotMatches().size
             val ts = System.currentTimeMillis()
-            val floatNow = forceFloat || refreshedActive.isGoalHighlightActive(ts)
+            val highlightNow = refreshedActive.isGoalHighlightActive(ts)
             notifier.notifyIfChanged(
                 match = refreshedActive,
                 totalMatchCount = count,
-                enableFloat = floatNow,
-                isKeyEvent = isCriticalEvent || floatNow,
-                force = forceNotify || floatNow,
+                enableFloat = false,
+                isKeyEvent = isCriticalEvent || highlightNow,
+                force = forceNotify || highlightNow || forceFloat,
                 nowMs = ts
             )
 

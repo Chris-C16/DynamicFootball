@@ -12,7 +12,6 @@ import android.graphics.drawable.Icon
 import android.os.Bundle
 import android.view.View
 import android.widget.RemoteViews
-import androidx.core.app.NotificationCompat
 import com.livematch.island.AppPreferences
 import com.livematch.island.MainActivity
 import com.livematch.island.R
@@ -28,7 +27,8 @@ import kotlinx.coroutines.withContext
 class MatchIslandNotifier(context: Context) {
 
     companion object {
-        const val CHANNEL_ID = "livematch_hyperisland_live"
+        private const val LEGACY_CHANNEL_ID = "livematch_hyperisland_live"
+        const val CHANNEL_ID = "livematch_hyperisland_v2"
         const val NOTIFICATION_ID = 4109
 
         @Volatile
@@ -41,6 +41,15 @@ class MatchIslandNotifier(context: Context) {
 
     private val appContext = context.applicationContext
     private val notificationManager = appContext.getSystemService(NotificationManager::class.java)
+    private val transparentBlankIcon: Icon by lazy {
+        Icon.createWithBitmap(
+            Bitmap.createBitmap(
+                CrestBitmapProcessor.ISLAND_ICON_SIZE_PX,
+                CrestBitmapProcessor.ISLAND_ICON_SIZE_PX,
+                Bitmap.Config.ARGB_8888
+            )
+        )
+    }
 
     init {
         ensureChannel()
@@ -48,13 +57,18 @@ class MatchIslandNotifier(context: Context) {
 
     fun ensureChannel() {
         val nm = notificationManager ?: return
-        val existing = nm.getNotificationChannel(CHANNEL_ID)
-        if (existing != null) return
+        runCatching {
+            if (nm.getNotificationChannel(LEGACY_CHANNEL_ID) != null) {
+                nm.deleteNotificationChannel(LEGACY_CHANNEL_ID)
+            }
+        }
+        if (nm.getNotificationChannel(CHANNEL_ID) != null) return
 
+        // IMPORTANCE_DEFAULT (come DynamicLyrics): niente banner heads-up esterno al gol
         val channel = NotificationChannel(
             CHANNEL_ID,
             "LiveMatch HyperIsland",
-            NotificationManager.IMPORTANCE_HIGH
+            NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
             description = "Tabellone partite in tempo reale nella pillola Xiaomi HyperIsland"
             setSound(null, null)
@@ -69,15 +83,59 @@ class MatchIslandNotifier(context: Context) {
     suspend fun buildMatchNotification(
         match: LiveMatch,
         totalMatchCount: Int,
-        enableFloat: Boolean,
-        isKeyEvent: Boolean = enableFloat,
+        enableFloat: Boolean = false,
+        isKeyEvent: Boolean = false,
         nowMs: Long = System.currentTimeMillis()
     ): Pair<Notification, String> = withContext(Dispatchers.IO) {
         val homeCrest = TeamCrestRepository.getOrFetchCrest(appContext, match.homeTeam)
         val awayCrest = TeamCrestRepository.getOrFetchCrest(appContext, match.awayTeam)
+        buildNotificationPairWithCrests(
+            match = match,
+            homeCrestBitmap = homeCrest.bitmap,
+            awayCrestBitmap = awayCrest.bitmap,
+            totalMatchCount = totalMatchCount,
+            enableFloat = enableFloat,
+            nowMs = nowMs
+        )
+    }
 
-        val homeFocus64 = CrestBitmapProcessor.scaleForFocusPicsIcon(homeCrest.bitmap)
-        val awayFocus64 = CrestBitmapProcessor.scaleForFocusPicsIcon(awayCrest.bitmap)
+    fun buildInstantForegroundNotification(
+        match: LiveMatch?,
+        totalMatchCount: Int,
+        nowMs: Long = System.currentTimeMillis()
+    ): Notification {
+        if (match == null) {
+            return buildInstantForegroundPlaceholder()
+        }
+        val homeInstant = TeamCrestRepository.getOrGenerateFallbackInstant(match.homeTeam).bitmap
+        val awayInstant = TeamCrestRepository.getOrGenerateFallbackInstant(match.awayTeam).bitmap
+        return buildNotificationPairWithCrests(
+            match = match,
+            homeCrestBitmap = homeInstant,
+            awayCrestBitmap = awayInstant,
+            totalMatchCount = totalMatchCount,
+            enableFloat = false,
+            nowMs = nowMs
+        ).first
+    }
+
+    private fun buildNotificationPairWithCrests(
+        match: LiveMatch,
+        homeCrestBitmap: Bitmap,
+        awayCrestBitmap: Bitmap,
+        totalMatchCount: Int,
+        enableFloat: Boolean,
+        nowMs: Long
+    ): Pair<Notification, String> {
+        val homeFocus96 = CrestBitmapProcessor.scaleForIslandIcon(homeCrestBitmap)
+        val awayFocus96 = CrestBitmapProcessor.scaleForIslandIcon(awayCrestBitmap)
+        val isGoalHighlight = match.isGoalHighlightActive(nowMs)
+        val smallCombined96 = CrestBitmapProcessor.buildDualSmallIslandBitmap(
+            homeBitmap = homeFocus96,
+            awayBitmap = awayFocus96,
+            goalSide = if (isGoalHighlight) match.goalHighlightSide else null,
+            highlightHex = if (match.goalHighlightSide == EventSide.AWAY) match.awayColorHex else match.homeColorHex
+        )
 
         val rightFallback = AppPreferences.rightSideNoCrestFallback.value
         val pillMode = AppPreferences.pillDisplayMode.value
@@ -94,17 +152,17 @@ class MatchIslandNotifier(context: Context) {
 
         val notification = assembleNotification(
             match = match,
-            homeCrest112 = homeCrest.bitmap,
-            awayCrest112 = awayCrest.bitmap,
-            homeFocus64 = homeFocus64,
-            awayFocus64 = awayFocus64,
+            homeCrest112 = homeCrestBitmap,
+            awayCrest112 = awayCrestBitmap,
+            homeFocus96 = homeFocus96,
+            awayFocus96 = awayFocus96,
+            smallCombined96 = smallCombined96,
             payload = payload,
             totalMatchCount = totalMatchCount,
-            isKeyEvent = isKeyEvent,
             nowMs = nowMs
         )
 
-        notification to payload.dedupKey
+        return notification to payload.dedupKey
     }
 
     fun buildInstantForegroundPlaceholder(): Notification {
@@ -119,13 +177,15 @@ class MatchIslandNotifier(context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(appContext, CHANNEL_ID)
+        return Notification.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_football)
             .setContentTitle("LiveMatch Island")
             .setContentText("In ascolto di notifiche Diretta / Flashscore")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setSilent(true)
+            .setShowWhen(false)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setContentIntent(openPending)
             .build()
     }
@@ -133,8 +193,8 @@ class MatchIslandNotifier(context: Context) {
     suspend fun notifyIfChanged(
         match: LiveMatch,
         totalMatchCount: Int,
-        enableFloat: Boolean,
-        isKeyEvent: Boolean = enableFloat,
+        enableFloat: Boolean = false,
+        isKeyEvent: Boolean = false,
         force: Boolean = false,
         nowMs: Long = System.currentTimeMillis()
     ): Boolean {
@@ -162,11 +222,11 @@ class MatchIslandNotifier(context: Context) {
         match: LiveMatch,
         homeCrest112: Bitmap,
         awayCrest112: Bitmap,
-        homeFocus64: Bitmap,
-        awayFocus64: Bitmap,
+        homeFocus96: Bitmap,
+        awayFocus96: Bitmap,
+        smallCombined96: Bitmap,
         payload: IslandPayloadResult,
         totalMatchCount: Int,
-        isKeyEvent: Boolean,
         nowMs: Long
     ): Notification {
         ensureChannel()
@@ -211,7 +271,6 @@ class MatchIslandNotifier(context: Context) {
         val compHeader = match.competitionHeaderText()
 
         val rv = RemoteViews(appContext.packageName, R.layout.island_match_expanded).apply {
-            // Competition Header
             if (compHeader.isNotBlank()) {
                 setViewVisibility(R.id.ll_competition_header, View.VISIBLE)
                 setImageViewBitmap(
@@ -226,7 +285,6 @@ class MatchIslandNotifier(context: Context) {
                 setViewVisibility(R.id.ll_competition_header, View.GONE)
             }
 
-            // Team Crests (112x112 HD nella card espansa) + Codes + Standings Rank
             setImageViewBitmap(R.id.iv_home_crest, homeCrest112)
             setImageViewBitmap(R.id.iv_away_crest, awayCrest112)
             setTextViewText(R.id.tv_home_code, match.homeCode)
@@ -246,7 +304,6 @@ class MatchIslandNotifier(context: Context) {
                 setViewVisibility(R.id.tv_away_rank, View.GONE)
             }
 
-            // Scoreboard + Highlight Color
             setTextViewText(R.id.tv_match_teams, "${match.homeTeam} - ${match.awayTeam}")
             setTextViewText(R.id.tv_score, "${match.homeScore} - ${match.awayScore}")
             val scoreColor = if (isGoalHighlight) {
@@ -257,7 +314,6 @@ class MatchIslandNotifier(context: Context) {
             }
             setTextColor(R.id.tv_score, scoreColor)
 
-            // Center Minute Badge (diventa GOL! verde/oro acceso per 6s senza cambiare altezza card)
             if (isGoalHighlight) {
                 setInt(R.id.ll_minute_badge, "setBackgroundResource", R.drawable.bg_island_badge_goal)
                 setViewVisibility(R.id.vf_live_dot, View.GONE)
@@ -280,7 +336,6 @@ class MatchIslandNotifier(context: Context) {
 
             setProgressBar(R.id.pb_match_progress, clock.maxProgress, clock.progress, false)
 
-            // Event Icon ViewFlipper (6 frames) + Clean Event Text
             setImageViewBitmap(R.id.iv_event_frame_0, eventFrames[0])
             setImageViewBitmap(R.id.iv_event_frame_1, eventFrames[1])
             setImageViewBitmap(R.id.iv_event_frame_2, eventFrames[2])
@@ -298,35 +353,42 @@ class MatchIslandNotifier(context: Context) {
             setOnClickPendingIntent(R.id.btn_close_island, closePending)
         }
 
-        // miui.focus.pics ottimizzati a 64x64 px (compatibilità garantita status bar HyperOS 3)
+        // Spec HyperOS 3 (>= 88x88 px) + chiavi identiche tra miui.focus.pics e picInfo.pic
         val picsBundle = Bundle().apply {
-            putParcelable(MatchIslandPayloadBuilder.PIC_HOME_KEY, Icon.createWithBitmap(homeFocus64))
-            putParcelable(MatchIslandPayloadBuilder.PIC_AWAY_KEY, Icon.createWithBitmap(awayFocus64))
+            putParcelable(MatchIslandPayloadBuilder.PIC_HOME_KEY, Icon.createWithBitmap(homeFocus96))
+            putParcelable(MatchIslandPayloadBuilder.PIC_AWAY_KEY, Icon.createWithBitmap(awayFocus96))
+            putParcelable(MatchIslandPayloadBuilder.PIC_SMALL_KEY, Icon.createWithBitmap(smallCombined96))
+            putParcelable(MatchIslandPayloadBuilder.PIC_BLANK_KEY, transparentBlankIcon)
         }
 
+        // Struttura allineata a DynamicLyrics: miui.focus.param + miui.focus.param.custom + miui.focus.rv
         val focusExtras = Bundle().apply {
             putString(MatchIslandPayloadBuilder.EXTRA_FOCUS_PARAM, payload.jsonString)
+            putString(MatchIslandPayloadBuilder.EXTRA_FOCUS_PARAM_CUSTOM, payload.customJsonString)
             putBundle(MatchIslandPayloadBuilder.EXTRA_FOCUS_PICS, picsBundle)
             putParcelable(MatchIslandPayloadBuilder.EXTRA_FOCUS_RV, rv)
+            putParcelable(MatchIslandPayloadBuilder.EXTRA_FOCUS_RV_ISLAND_EXPAND, rv)
             putString("miui.focus.ticker", payload.ticker)
         }
 
-        val shouldForceAlert = isKeyEvent || payload.isFirstFloat
-        val builder = NotificationCompat.Builder(appContext, CHANNEL_ID)
+        val accentInt = runCatching { Color.parseColor(payload.highlightColorHex) }
+            .getOrDefault(Color.parseColor("#FF22C55E"))
+
+        // Notification.Builder nativo (come DynamicLyrics): niente banner heads-up, solo pillola live
+        return Notification.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_football)
+            .setLargeIcon(homeFocus96)
             .setContentTitle("${match.homeTeam} ${match.homeScore} - ${match.awayScore} ${match.awayTeam}")
             .setContentText("${clock.label} • ${match.latestEventSummary()}")
-            .setCustomContentView(rv)
-            .setCustomBigContentView(rv)
-            .setContentIntent(openAppPending)
+            .setColor(accentInt)
+            .setColorized(false)
+            .setShowWhen(false)
             .setOngoing(true)
-            .setOnlyAlertOnce(!shouldForceAlert)
-            .setSilent(true)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setCategory(NotificationCompat.CATEGORY_STATUS)
-            .setPriority(if (shouldForceAlert) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setContentIntent(openAppPending)
             .addExtras(focusExtras)
-
-        return builder.build()
+            .build()
     }
 }

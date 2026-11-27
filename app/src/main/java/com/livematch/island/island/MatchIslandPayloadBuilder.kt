@@ -8,6 +8,7 @@ import org.json.JSONObject
 
 data class IslandPayloadResult(
     val jsonString: String,
+    val customJsonString: String,
     val ticker: String,
     val aodTitle: String,
     val leftTitle: String,
@@ -23,16 +24,20 @@ data class IslandPayloadResult(
 object MatchIslandPayloadBuilder {
 
     const val EXTRA_FOCUS_PARAM = "miui.focus.param"
+    const val EXTRA_FOCUS_PARAM_CUSTOM = "miui.focus.param.custom"
     const val EXTRA_FOCUS_PICS = "miui.focus.pics"
     const val EXTRA_FOCUS_RV = "miui.focus.rv"
+    const val EXTRA_FOCUS_RV_ISLAND_EXPAND = "miui.focus.rv.island.expand"
     const val PIC_HOME_KEY = "miui.focus.pic_home"
     const val PIC_AWAY_KEY = "miui.focus.pic_away"
+    const val PIC_SMALL_KEY = "miui.focus.pic_small"
+    const val PIC_BLANK_KEY = "miui.focus.pic_blank"
 
     fun buildPayload(
         match: LiveMatch,
         nowMs: Long,
         rightSideNoCrestFallback: Boolean,
-        enableFloat: Boolean,
+        enableFloat: Boolean = false,
         totalMatchCount: Int = 1,
         pillDisplayMode: PillDisplayMode = PillDisplayMode.CRESTS_AND_SCORE
     ): IslandPayloadResult {
@@ -42,7 +47,10 @@ object MatchIslandPayloadBuilder {
         val isGoalHighlight = match.isGoalHighlightActive(nowMs)
         val homeHighlight = isGoalHighlight && match.goalHighlightSide == EventSide.HOME
         val awayHighlight = isGoalHighlight && match.goalHighlightSide == EventSide.AWAY
-        val floatActive = enableFloat || isGoalHighlight
+
+        // Mai forzare espansione a banner esterno: gli effetti gol restano dentro la pillola ridotta
+        val islandFirstFloat = false
+        val floatActive = enableFloat
 
         val highlightColorHex = when {
             awayHighlight -> match.awayColorHex
@@ -74,43 +82,35 @@ object MatchIslandPayloadBuilder {
         val smallIslandPicKey = when {
             awayHighlight -> PIC_AWAY_KEY
             homeHighlight -> PIC_HOME_KEY
-            match.lastGoalSide == EventSide.AWAY -> PIC_AWAY_KEY
-            else -> PIC_HOME_KEY
+            else -> PIC_SMALL_KEY
         }
 
         val ticker = "${match.homeCode} ${match.homeScore}-${match.awayScore} ${match.awayCode}"
         val aodTitle = "${match.homeTeam} ${match.homeScore} - ${match.awayScore} ${match.awayTeam}"
 
-        val leftNode = when (pillDisplayMode) {
-            PillDisplayMode.CRESTS_AND_SCORE -> JSONObject().apply {
-                put("type", 1)
-                put(
-                    "picInfo",
-                    JSONObject().apply {
-                        put("type", 1)
-                        put("pic", PIC_HOME_KEY)
-                    }
-                )
-                put(
-                    "textInfo",
-                    JSONObject().apply {
-                        put("title", leftTitle)
-                        put("showHighlightColor", homeHighlight)
-                    }
-                )
-            }
-            PillDisplayMode.TEXT_TEAMS_AND_SCORE -> JSONObject().apply {
-                put("type", 2)
-                put(
-                    "textInfo",
-                    JSONObject().apply {
-                        put("title", leftTitle)
-                        put("showHighlightColor", homeHighlight)
-                    }
-                )
-            }
+        // A-zone (sinistra fotocamera): HyperOS 3 accetta type = 1 (icona a sinistra + testo a destra)
+        val leftNode = JSONObject().apply {
+            put("type", 1)
+            put(
+                "picInfo",
+                JSONObject().apply {
+                    put("type", 1)
+                    put(
+                        "pic",
+                        if (pillDisplayMode == PillDisplayMode.TEXT_TEAMS_AND_SCORE) PIC_BLANK_KEY else PIC_HOME_KEY
+                    )
+                }
+            )
+            put(
+                "textInfo",
+                JSONObject().apply {
+                    put("title", leftTitle)
+                    put("showHighlightColor", homeHighlight)
+                }
+            )
         }
 
+        // B-zone (destra fotocamera): HyperOS 3 specifica type = 2 per [testo + icona a destra]
         val rightNode = when {
             rightSideNoCrestFallback || pillDisplayMode == PillDisplayMode.TEXT_TEAMS_AND_SCORE -> {
                 JSONObject().apply {
@@ -126,7 +126,7 @@ object MatchIslandPayloadBuilder {
             }
             else -> {
                 JSONObject().apply {
-                    put("type", 1)
+                    put("type", 2)
                     put(
                         "picInfo",
                         JSONObject().apply {
@@ -150,7 +150,15 @@ object MatchIslandPayloadBuilder {
             put("imageTextInfoRight", rightNode)
         }
 
+        // Identica struttura di DynamicLyrics (picInfo + combinePicInfo, nessun campo extra non valido)
         val smallIslandArea = JSONObject().apply {
+            put(
+                "picInfo",
+                JSONObject().apply {
+                    put("type", 1)
+                    put("pic", smallIslandPicKey)
+                }
+            )
             put(
                 "combinePicInfo",
                 JSONObject().apply {
@@ -163,19 +171,10 @@ object MatchIslandPayloadBuilder {
                     )
                 }
             )
-            put(
-                "textInfo",
-                JSONObject().apply {
-                    put("title", "${match.homeScore}-${match.awayScore}")
-                    put("showHighlightColor", isGoalHighlight)
-                }
-            )
         }
 
         val paramIsland = JSONObject().apply {
             put("islandProperty", 1)
-            put("islandOrder", 1)
-            put("islandTimeout", 0)
             put("highlightColor", highlightColorHex)
             put("bigIslandArea", bigIslandArea)
             put("smallIslandArea", smallIslandArea)
@@ -184,17 +183,35 @@ object MatchIslandPayloadBuilder {
         val paramV2 = JSONObject().apply {
             put("protocol", 1)
             put("business", "livematch_football")
-            put("ticker", ticker)
-            put("aodTitle", aodTitle)
-            put("islandFirstFloat", floatActive)
+            put("updatable", true)
+            put("islandFirstFloat", islandFirstFloat)
             put("enableFloat", floatActive)
             put("isShowNotification", true)
-            put("updatable", true)
+            put("reopen", true)
+            put("aodTitle", aodTitle)
+            put("aodPic", smallIslandPicKey)
+            put("ticker", ticker)
+            put("tickerPic", PIC_HOME_KEY)
             put("param_island", paramIsland)
         }
 
         val root = JSONObject().apply {
             put("param_v2", paramV2)
+        }
+
+        // Payload custom per compatibilità completa miui.focus.param.custom (come DynamicLyrics / HyperBridge)
+        val customRoot = JSONObject().apply {
+            put("business", "livematch_football")
+            put("ticker", ticker)
+            put("tickerPic", PIC_HOME_KEY)
+            put("aodTitle", aodTitle)
+            put("aodPic", smallIslandPicKey)
+            put("updatable", true)
+            put("enableFloat", floatActive)
+            put("islandFirstFloat", islandFirstFloat)
+            put("isShowNotification", true)
+            put("reopen", true)
+            put("param_island", paramIsland)
         }
 
         val dedupKey = listOf(
@@ -219,6 +236,7 @@ object MatchIslandPayloadBuilder {
 
         return IslandPayloadResult(
             jsonString = root.toString(),
+            customJsonString = customRoot.toString(),
             ticker = ticker,
             aodTitle = aodTitle,
             leftTitle = leftTitle,
@@ -227,7 +245,7 @@ object MatchIslandPayloadBuilder {
             isHomeHighlight = homeHighlight,
             isAwayHighlight = awayHighlight,
             smallIslandPicKey = smallIslandPicKey,
-            isFirstFloat = floatActive,
+            isFirstFloat = islandFirstFloat,
             dedupKey = dedupKey
         )
     }

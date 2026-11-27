@@ -55,7 +55,7 @@ class HyperIslandPayloadBuilderTest {
     }
 
     @Test
-    fun `builds valid HyperOS 3 param_v2 JSON with crests mode, order, timeout and smallIslandArea combinePicInfo`() {
+    fun `builds valid HyperOS 3 payload with left type 1 crest, right type 2 crest, no banner float, and custom mirror`() {
         val now = 1_000_000L
         val match = sampleMatch(now)
         val result = MatchIslandPayloadBuilder.buildPayload(
@@ -72,77 +72,88 @@ class HyperIslandPayloadBuilderTest {
         assertEquals(1, paramV2.getInt("protocol"))
         assertEquals("livematch_football", paramV2.getString("business"))
         assertEquals("INT 2-1 MIL", paramV2.getString("ticker"))
+        assertEquals("miui.focus.pic_home", paramV2.getString("tickerPic"))
+        assertEquals("miui.focus.pic_small", paramV2.getString("aodPic"))
         assertFalse(paramV2.getBoolean("enableFloat"))
         assertFalse(paramV2.getBoolean("islandFirstFloat"))
         assertTrue(paramV2.getBoolean("isShowNotification"))
         assertTrue(paramV2.getBoolean("updatable"))
+        assertTrue(paramV2.getBoolean("reopen"))
 
         val paramIsland = paramV2.getJSONObject("param_island")
         assertEquals(1, paramIsland.getInt("islandProperty"))
-        assertEquals(1, paramIsland.getInt("islandOrder"))
-        assertEquals(0, paramIsland.getInt("islandTimeout"))
+        assertFalse(paramIsland.has("islandOrder"))
+        assertFalse(paramIsland.has("islandTimeout"))
 
         val bigArea = paramIsland.getJSONObject("bigIslandArea")
         val left = bigArea.getJSONObject("imageTextInfoLeft")
         val right = bigArea.getJSONObject("imageTextInfoRight")
 
+        // Cruciale HyperOS 3: imageTextInfoLeft = type 1, imageTextInfoRight = type 2 ([testo] + [stemma a destra])
         assertEquals(1, left.getInt("type"))
-        assertEquals(1, right.getInt("type"))
+        assertEquals(2, right.getInt("type"))
         assertEquals("miui.focus.pic_home", left.getJSONObject("picInfo").getString("pic"))
         assertEquals("miui.focus.pic_away", right.getJSONObject("picInfo").getString("pic"))
         assertEquals("2", left.getJSONObject("textInfo").getString("title"))
         assertEquals("1", right.getJSONObject("textInfo").getString("title"))
 
         val smallArea = paramIsland.getJSONObject("smallIslandArea")
-        val smallPic = smallArea.getJSONObject("combinePicInfo")
-            .getJSONObject("picInfo")
-            .getString("pic")
-        val smallText = smallArea.getJSONObject("textInfo")
-        assertTrue(smallPic.startsWith("miui.focus.pic_"))
-        assertEquals("miui.focus.pic_home", smallPic)
-        assertEquals("2-1", smallText.getString("title"))
-        assertFalse(smallText.getBoolean("showHighlightColor"))
+        assertFalse(smallArea.has("textInfo"))
+        assertEquals("miui.focus.pic_small", smallArea.getJSONObject("picInfo").getString("pic"))
+        assertEquals(
+            "miui.focus.pic_small",
+            smallArea.getJSONObject("combinePicInfo").getJSONObject("picInfo").getString("pic")
+        )
+
+        val customObj = JSONObject(result.customJsonString)
+        assertEquals("livematch_football", customObj.getString("business"))
+        assertEquals("INT 2-1 MIL", customObj.getString("ticker"))
+        assertFalse(customObj.getBoolean("islandFirstFloat"))
+        assertTrue(customObj.has("param_island"))
     }
 
     @Test
-    fun `applies goal highlight color, GOL plus score, islandFirstFloat and smallIslandArea for away goal`() {
+    fun `keeps goal highlight inside collapsed pill without forcing external banner popup`() {
         val now = 1_000_000L
         val match = sampleMatch(now, highlightSide = EventSide.AWAY, highlightUntilMs = now + 6000L)
         val result = MatchIslandPayloadBuilder.buildPayload(
             match = match,
             nowMs = now + 1000L,
             rightSideNoCrestFallback = false,
-            enableFloat = true,
+            enableFloat = false,
             totalMatchCount = 2,
             pillDisplayMode = PillDisplayMode.CRESTS_AND_SCORE
         )
 
         val root = JSONObject(result.jsonString)
         val paramV2 = root.getJSONObject("param_v2")
-        assertTrue(paramV2.getBoolean("enableFloat"))
-        assertTrue(paramV2.getBoolean("islandFirstFloat"))
+        assertFalse(paramV2.getBoolean("enableFloat"))
+        assertFalse(paramV2.getBoolean("islandFirstFloat"))
 
         val paramIsland = paramV2.getJSONObject("param_island")
         assertEquals("#DC2626", paramIsland.getString("highlightColor"))
 
         val bigArea = paramIsland.getJSONObject("bigIslandArea")
         val leftText = bigArea.getJSONObject("imageTextInfoLeft").getJSONObject("textInfo")
-        val rightText = bigArea.getJSONObject("imageTextInfoRight").getJSONObject("textInfo")
+        val right = bigArea.getJSONObject("imageTextInfoRight")
+        val rightText = right.getJSONObject("textInfo")
 
+        assertEquals(2, right.getInt("type"))
         assertEquals("2", leftText.getString("title"))
         assertFalse(leftText.getBoolean("showHighlightColor"))
         assertEquals("1 GOL!", rightText.getString("title"))
         assertTrue(rightText.getBoolean("showHighlightColor"))
 
         val smallArea = paramIsland.getJSONObject("smallIslandArea")
-        val smallPic = smallArea.getJSONObject("combinePicInfo").getJSONObject("picInfo").getString("pic")
-        assertEquals("miui.focus.pic_away", smallPic)
-        assertEquals("2-1", smallArea.getJSONObject("textInfo").getString("title"))
-        assertTrue(smallArea.getJSONObject("textInfo").getBoolean("showHighlightColor"))
+        assertEquals("miui.focus.pic_away", smallArea.getJSONObject("picInfo").getString("pic"))
+        assertEquals(
+            "miui.focus.pic_away",
+            smallArea.getJSONObject("combinePicInfo").getJSONObject("picInfo").getString("pic")
+        )
     }
 
     @Test
-    fun `builds pure text teams mode TEXT_TEAMS_AND_SCORE cleanly for maximum HyperOS 3 compatibility`() {
+    fun `builds pure text teams mode TEXT_TEAMS_AND_SCORE using valid HyperOS A and B types`() {
         val now = 1_000_000L
         val steadyMatch = sampleMatch(now)
         val steady = MatchIslandPayloadBuilder.buildPayload(
@@ -160,9 +171,9 @@ class HyperIslandPayloadBuilderTest {
         val leftSteady = steadyBig.getJSONObject("imageTextInfoLeft")
         val rightSteady = steadyBig.getJSONObject("imageTextInfoRight")
 
-        assertEquals(2, leftSteady.getInt("type"))
+        assertEquals(1, leftSteady.getInt("type"))
+        assertEquals("miui.focus.pic_blank", leftSteady.getJSONObject("picInfo").getString("pic"))
         assertEquals(2, rightSteady.getInt("type"))
-        assertFalse(leftSteady.has("picInfo"))
         assertFalse(rightSteady.has("picInfo"))
         assertEquals("INT 2", leftSteady.getJSONObject("textInfo").getString("title"))
         assertEquals("1 MIL", rightSteady.getJSONObject("textInfo").getString("title"))
@@ -172,7 +183,7 @@ class HyperIslandPayloadBuilderTest {
             match = homeGoalMatch,
             nowMs = now + 500L,
             rightSideNoCrestFallback = false,
-            enableFloat = true,
+            enableFloat = false,
             pillDisplayMode = PillDisplayMode.TEXT_TEAMS_AND_SCORE
         )
         val goalBig = JSONObject(goalPayload.jsonString)
@@ -210,7 +221,7 @@ class HyperIslandPayloadBuilderTest {
             match = awayGoalMatch,
             nowMs = now + 500L,
             rightSideNoCrestFallback = true,
-            enableFloat = true
+            enableFloat = false
         )
         val rightGoal = JSONObject(goalFallback.jsonString)
             .getJSONObject("param_v2")
