@@ -10,6 +10,7 @@ import com.livematch.island.model.LiveMatch
 import com.livematch.island.model.MatchEvent
 import com.livematch.island.model.MatchEventType
 import com.livematch.island.model.MatchPeriod
+import com.livematch.island.model.PillEventAlert
 import com.livematch.island.model.RawNotificationLogEntry
 import com.livematch.island.model.TeamIdentityHelper
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -91,13 +92,22 @@ object MatchStateRepository {
         parsed: ParsedMatchUpdate,
         nowMs: Long = System.currentTimeMillis(),
         goalHighlightDurationMs: Long = 6000L,
-        favoriteTeamSlugs: Set<String> = defaultFavoriteSlugs()
+        favoriteTeamSlugs: Set<String> = defaultFavoriteSlugs(),
+        isDemo: Boolean = false
     ): IngestResult {
         synchronized(lock) {
-            val existing = findExistingMatchLocked(parsed.homeTeam, parsed.awayTeam)
+            if (!isDemo) {
+                val hadDemos = matchesMap.entries.removeAll { it.value.isDemo }
+                if (hadDemos && _activeMatchId.value !in matchesMap) {
+                    _activeMatchId.value = null
+                }
+            }
+
+            val existing = findExistingMatchLocked(parsed.homeTeam, parsed.awayTeam, isDemo)
             val matchId = existing?.id ?: TeamIdentityHelper.buildMatchId(
                 TeamAliasRegistry.resolveSearchAlias(parsed.homeTeam),
-                TeamAliasRegistry.resolveSearchAlias(parsed.awayTeam)
+                TeamAliasRegistry.resolveSearchAlias(parsed.awayTeam),
+                isDemo = isDemo
             )
 
             val liveClock = existing?.let { MatchClock.computeDisplay(it, nowMs) }
@@ -123,8 +133,10 @@ object MatchStateRepository {
             val nextRound = parsed.matchdayOrRound.ifBlank { existing?.matchdayOrRound.orEmpty() }
             val nextCompAccent = if (parsed.competitionName.isNotBlank()) {
                 parsed.competitionAccentHex
-            } else {
+            } else if (nextCompName.isNotBlank()) {
                 existing?.competitionAccentHex ?: LeagueStandingsRepository.accentForCompetition(nextCompName)
+            } else {
+                existing?.competitionAccentHex ?: "#38BDF8"
             }
 
             val cleanDetail = if (parsed.eventType == MatchEventType.GOAL) {
@@ -134,6 +146,8 @@ object MatchStateRepository {
             }
 
             if (existing == null) {
+                val initHomeColor = CrestBitmapProcessor.deterministicTeamColorHex(parsed.homeTeam)
+                val initAwayColor = CrestBitmapProcessor.deterministicTeamColorHex(parsed.awayTeam)
                 val initTimeline = listOf(
                     MatchEvent(
                         id = UUID.randomUUID().toString(),
@@ -144,8 +158,17 @@ object MatchStateRepository {
                         timestampMs = nowMs
                     )
                 )
-                val highlightSide = if (parsed.eventType == MatchEventType.GOAL) parsed.eventSide else null
-                val highlightUntil = if (highlightSide != null) nowMs + goalHighlightDurationMs else 0L
+                val initAlert = buildPillEventAlert(
+                    eventType = parsed.eventType,
+                    side = parsed.eventSide,
+                    homeColorHex = initHomeColor,
+                    awayColorHex = initAwayColor,
+                    addedMinutes = resolvedAdded,
+                    goalDurationMs = goalHighlightDurationMs,
+                    nowMs = nowMs
+                )
+                val highlightSide = if (initAlert?.type == MatchEventType.GOAL) initAlert.side else null
+                val highlightUntil = if (highlightSide != null) initAlert!!.untilMs else 0L
                 val created = LiveMatch(
                     id = matchId,
                     homeTeam = parsed.homeTeam,
@@ -163,12 +186,14 @@ object MatchStateRepository {
                     lastGoalSide = if (parsed.eventType == MatchEventType.GOAL) parsed.eventSide else null,
                     goalHighlightSide = highlightSide,
                     goalHighlightUntilMs = highlightUntil,
+                    activePillAlert = initAlert,
                     fullTimeReachedAtMs = if (resolvedPeriod == MatchPeriod.FULL_TIME) nowMs else null,
-                    homeColorHex = CrestBitmapProcessor.deterministicTeamColorHex(parsed.homeTeam),
-                    awayColorHex = CrestBitmapProcessor.deterministicTeamColorHex(parsed.awayTeam),
+                    homeColorHex = initHomeColor,
+                    awayColorHex = initAwayColor,
                     competitionName = nextCompName,
                     matchdayOrRound = nextRound,
                     competitionAccentHex = nextCompAccent,
+                    isDemo = isDemo,
                     updatedAtMs = nowMs,
                     startedAtMs = nowMs
                 )
@@ -267,6 +292,15 @@ object MatchStateRepository {
                     description = parsed.scorerOrDetail,
                     timestampMs = nowMs
                 )
+                val varAlert = buildPillEventAlert(
+                    eventType = MatchEventType.VAR_DISALLOWED,
+                    side = parsed.eventSide,
+                    homeColorHex = existing.homeColorHex,
+                    awayColorHex = existing.awayColorHex,
+                    addedMinutes = 0,
+                    goalDurationMs = goalHighlightDurationMs,
+                    nowMs = nowMs
+                )
                 val updated = existing.copy(
                     homeScore = newHome,
                     awayScore = newAway,
@@ -277,6 +311,7 @@ object MatchStateRepository {
                     timeline = (listOf(varEvent) + existing.timeline).take(MAX_TIMELINE_EVENTS),
                     goalHighlightSide = null,
                     goalHighlightUntilMs = 0L,
+                    activePillAlert = varAlert,
                     competitionName = nextCompName,
                     matchdayOrRound = nextRound,
                     competitionAccentHex = nextCompAccent,
@@ -333,21 +368,45 @@ object MatchStateRepository {
                 existing.timeline
             }
 
+            val nextAlert = buildPillEventAlert(
+                eventType = resolvedTimelineType,
+                side = parsed.eventSide,
+                homeColorHex = existing.homeColorHex,
+                awayColorHex = existing.awayColorHex,
+                addedMinutes = resolvedAdded,
+                goalDurationMs = goalHighlightDurationMs,
+                nowMs = nowMs
+            )
+
             val nextHighlightSide = when {
                 newGoalTriggered -> parsed.eventSide
-                parsed.eventType != MatchEventType.GOAL &&
-                    parsed.eventType != MatchEventType.SCORE_UPDATE -> null
+                resolvedTimelineType != MatchEventType.GOAL &&
+                    resolvedTimelineType != MatchEventType.SCORE_UPDATE -> null
                 else -> existing.goalHighlightSide
             }
             val nextHighlightUntil = when {
                 newGoalTriggered -> nowMs + goalHighlightDurationMs
-                parsed.eventType != MatchEventType.GOAL &&
-                    parsed.eventType != MatchEventType.SCORE_UPDATE -> 0L
+                resolvedTimelineType != MatchEventType.GOAL &&
+                    resolvedTimelineType != MatchEventType.SCORE_UPDATE -> 0L
                 else -> existing.goalHighlightUntilMs
             }
 
+            val resolvedActiveAlert = when {
+                newGoalTriggered -> buildPillEventAlert(
+                    eventType = MatchEventType.GOAL,
+                    side = parsed.eventSide,
+                    homeColorHex = existing.homeColorHex,
+                    awayColorHex = existing.awayColorHex,
+                    addedMinutes = 0,
+                    goalDurationMs = goalHighlightDurationMs,
+                    nowMs = nowMs
+                )
+                nextAlert != null -> nextAlert
+                else -> existing.activePillAlert?.takeIf { it.isActive(nowMs) }
+            }
+
             val scoreChanged = !sameScore
-            val isCritical = resolvedTimelineType.isCritical || scoreChanged || periodChanged
+            val isCritical = resolvedTimelineType.isCritical || scoreChanged || periodChanged || (resolvedActiveAlert != null && nextAlert != null)
 
             val updated = existing.copy(
                 homeScore = parsed.homeScore,
@@ -361,6 +420,7 @@ object MatchStateRepository {
                 lastGoalSide = if (newGoalTriggered) parsed.eventSide else existing.lastGoalSide,
                 goalHighlightSide = nextHighlightSide,
                 goalHighlightUntilMs = nextHighlightUntil,
+                activePillAlert = resolvedActiveAlert,
                 fullTimeReachedAtMs = if (resolvedPeriod == MatchPeriod.FULL_TIME) {
                     existing.fullTimeReachedAtMs ?: nowMs
                 } else {
@@ -430,12 +490,32 @@ object MatchStateRepository {
                 current.period == MatchPeriod.SECOND_HALF && nextMin > 90 -> MatchPeriod.EXTRA_TIME
                 else -> current.period
             }
+            val minuteLabel = MatchClock.formatMinuteLabel(nextMin, 0, nextPeriod)
+            val addedEvent = MatchEvent(
+                id = UUID.randomUUID().toString(),
+                type = MatchEventType.ADDED_TIME,
+                side = EventSide.NEUTRAL,
+                minuteDisplay = minuteLabel,
+                description = "Recupero +${deltaMinutes}'",
+                timestampMs = nowMs
+            )
+            val addedAlert = buildPillEventAlert(
+                eventType = MatchEventType.ADDED_TIME,
+                side = EventSide.NEUTRAL,
+                homeColorHex = current.homeColorHex,
+                awayColorHex = current.awayColorHex,
+                addedMinutes = deltaMinutes,
+                goalDurationMs = 4000L,
+                nowMs = nowMs
+            )
             val updated = current.copy(
                 period = nextPeriod,
                 anchorMinute = nextMin,
                 anchorAddedMinute = 0,
                 anchorTimestampMs = nowMs,
                 hasExplicitMinute = true,
+                timeline = (listOf(addedEvent) + current.timeline).take(MAX_TIMELINE_EVENTS),
+                activePillAlert = addedAlert,
                 updatedAtMs = nowMs
             )
             matchesMap[matchId] = updated
@@ -450,7 +530,19 @@ object MatchStateRepository {
             val nextHome = homeColorHex?.takeIf { it.startsWith("#") } ?: current.homeColorHex
             val nextAway = awayColorHex?.takeIf { it.startsWith("#") } ?: current.awayColorHex
             if (nextHome == current.homeColorHex && nextAway == current.awayColorHex) return
-            matchesMap[matchId] = current.copy(homeColorHex = nextHome, awayColorHex = nextAway)
+            val refreshedAlert = current.activePillAlert?.let { alert ->
+                if (alert.type == MatchEventType.GOAL) {
+                    val newColor = if (alert.side == EventSide.AWAY) nextAway else nextHome
+                    alert.copy(colorHex = newColor)
+                } else {
+                    alert
+                }
+            }
+            matchesMap[matchId] = current.copy(
+                homeColorHex = nextHome,
+                awayColorHex = nextAway,
+                activePillAlert = refreshedAlert
+            )
             emitAndPersistLocked()
         }
     }
@@ -458,8 +550,15 @@ object MatchStateRepository {
     fun clearGoalHighlight(matchId: String) {
         synchronized(lock) {
             val current = matchesMap[matchId] ?: return
-            if (current.goalHighlightSide == null && current.goalHighlightUntilMs == 0L) return
-            matchesMap[matchId] = current.copy(goalHighlightSide = null, goalHighlightUntilMs = 0L)
+            if (current.goalHighlightSide == null &&
+                current.goalHighlightUntilMs == 0L &&
+                current.activePillAlert == null
+            ) return
+            matchesMap[matchId] = current.copy(
+                goalHighlightSide = null,
+                goalHighlightUntilMs = 0L,
+                activePillAlert = null
+            )
             emitAndPersistLocked()
         }
     }
@@ -589,11 +688,16 @@ object MatchStateRepository {
             .toSet()
     }
 
-    private fun findExistingMatchLocked(homeTeam: String, awayTeam: String): LiveMatch? {
+    private fun findExistingMatchLocked(
+        homeTeam: String,
+        awayTeam: String,
+        isDemo: Boolean = false
+    ): LiveMatch? {
         val hSlug = TeamAliasRegistry.canonicalMatchSlug(homeTeam)
         val aSlug = TeamAliasRegistry.canonicalMatchSlug(awayTeam)
         return matchesMap.values.firstOrNull { m ->
-            TeamAliasRegistry.canonicalMatchSlug(m.homeTeam) == hSlug &&
+            m.isDemo == isDemo &&
+                TeamAliasRegistry.canonicalMatchSlug(m.homeTeam) == hSlug &&
                 TeamAliasRegistry.canonicalMatchSlug(m.awayTeam) == aSlug
         }
     }
@@ -659,6 +763,7 @@ object MatchStateRepository {
             obj.put("homeRank", m.homeRank ?: JSONObject.NULL)
             obj.put("awayRank", m.awayRank ?: JSONObject.NULL)
             obj.put("isKnockout", m.isKnockout)
+            obj.put("isDemo", m.isDemo)
             obj.put("updatedAtMs", m.updatedAtMs)
             obj.put("startedAtMs", m.startedAtMs)
 
@@ -743,12 +848,76 @@ object MatchStateRepository {
                     homeRank = homeRank,
                     awayRank = awayRank,
                     isKnockout = obj.optBoolean("isKnockout", false),
+                    isDemo = obj.optBoolean("isDemo", false),
                     updatedAtMs = obj.optLong("updatedAtMs"),
                     startedAtMs = obj.optLong("startedAtMs", obj.optLong("anchorTimestampMs"))
                 )
             )
         }
         return list to activeId
+    }
+
+    fun buildPillEventAlert(
+        eventType: MatchEventType,
+        side: EventSide,
+        homeColorHex: String,
+        awayColorHex: String,
+        addedMinutes: Int,
+        goalDurationMs: Long,
+        nowMs: Long
+    ): PillEventAlert? {
+        return when (eventType) {
+            MatchEventType.GOAL -> PillEventAlert(
+                type = MatchEventType.GOAL,
+                side = side,
+                label = "GOL!",
+                colorHex = if (side == EventSide.AWAY) awayColorHex else homeColorHex,
+                untilMs = nowMs + goalDurationMs.coerceAtLeast(1000L)
+            )
+            MatchEventType.YELLOW_CARD -> PillEventAlert(
+                type = MatchEventType.YELLOW_CARD,
+                side = side,
+                label = "GIALLO",
+                colorHex = "#FACC15",
+                untilMs = nowMs + 4000L
+            )
+            MatchEventType.RED_CARD, MatchEventType.DOUBLE_YELLOW -> PillEventAlert(
+                type = eventType,
+                side = side,
+                label = "ROSSO",
+                colorHex = "#EF4444",
+                untilMs = nowMs + 5000L
+            )
+            MatchEventType.SUBSTITUTION -> PillEventAlert(
+                type = MatchEventType.SUBSTITUTION,
+                side = side,
+                label = "CAMBIO",
+                colorHex = "#38BDF8",
+                untilMs = nowMs + 4000L
+            )
+            MatchEventType.VAR_DISALLOWED -> PillEventAlert(
+                type = MatchEventType.VAR_DISALLOWED,
+                side = side,
+                label = "NO GOL",
+                colorHex = "#F97316",
+                untilMs = nowMs + 5000L
+            )
+            MatchEventType.ADDED_TIME -> PillEventAlert(
+                type = MatchEventType.ADDED_TIME,
+                side = side,
+                label = "+${addedMinutes.coerceAtLeast(1)}'",
+                colorHex = "#14B8A6",
+                untilMs = nowMs + 4000L
+            )
+            MatchEventType.FULLTIME -> PillEventAlert(
+                type = MatchEventType.FULLTIME,
+                side = EventSide.NEUTRAL,
+                label = "FINALE",
+                colorHex = "#E2E8F0",
+                untilMs = nowMs + 6000L
+            )
+            else -> null
+        }
     }
 
     private fun containsCardOrFoulKeyword(raw: String): Boolean {

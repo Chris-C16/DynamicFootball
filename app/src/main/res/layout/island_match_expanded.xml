@@ -266,56 +266,14 @@
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
-        <ViewFlipper
-            android:id="@+id/vf_event_icon"
+        <ImageView
+            android:id="@+id/iv_event_icon"
             android:layout_width="20dp"
             android:layout_height="20dp"
             android:layout_marginEnd="6dp"
-            android:autoStart="true"
-            android:flipInterval="280">
-
-            <ImageView
-                android:id="@+id/iv_event_frame_0"
-                android:layout_width="20dp"
-                android:layout_height="20dp"
-                android:contentDescription="@null"
-                android:scaleType="fitCenter" />
-
-            <ImageView
-                android:id="@+id/iv_event_frame_1"
-                android:layout_width="20dp"
-                android:layout_height="20dp"
-                android:contentDescription="@null"
-                android:scaleType="fitCenter" />
-
-            <ImageView
-                android:id="@+id/iv_event_frame_2"
-                android:layout_width="20dp"
-                android:layout_height="20dp"
-                android:contentDescription="@null"
-                android:scaleType="fitCenter" />
-
-            <ImageView
-                android:id="@+id/iv_event_frame_3"
-                android:layout_width="20dp"
-                android:layout_height="20dp"
-                android:contentDescription="@null"
-                android:scaleType="fitCenter" />
-
-            <ImageView
-                android:id="@+id/iv_event_frame_4"
-                android:layout_width="20dp"
-                android:layout_height="20dp"
-                android:contentDescription="@null"
-                android:scaleType="fitCenter" />
-
-            <ImageView
-                android:id="@+id/iv_event_frame_5"
-                android:layout_width="20dp"
-                android:layout_height="20dp"
-                android:contentDescription="@null"
-                android:scaleType="fitCenter" />
-        </ViewFlipper>
+            android:contentDescription="@null"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_event_goal" />
 
         <TextView
             android:id="@+id/tv_last_event"

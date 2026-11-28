@@ -6,6 +6,7 @@ import com.livematch.island.model.LiveMatch
 import com.livematch.island.model.MatchEvent
 import com.livematch.island.model.MatchEventType
 import com.livematch.island.model.MatchPeriod
+import com.livematch.island.model.PillEventAlert
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -127,7 +128,7 @@ class HyperIslandPayloadBuilderTest {
 
         val root = JSONObject(result.jsonString)
         val paramV2 = root.getJSONObject("param_v2")
-        assertFalse(paramV2.getBoolean("enableFloat"))
+        assertTrue(paramV2.getBoolean("enableFloat"))
         assertFalse(paramV2.getBoolean("islandFirstFloat"))
 
         val paramIsland = paramV2.getJSONObject("param_island")
@@ -230,5 +231,79 @@ class HyperIslandPayloadBuilderTest {
             .getJSONObject("imageTextInfoRight")
         assertEquals("1 GOL! • 74'", rightGoal.getJSONObject("textInfo").getString("title"))
         assertTrue(rightGoal.getJSONObject("textInfo").getBoolean("showHighlightColor"))
+    }
+
+    @Test
+    fun `renders PillEventAlert highlightColor, showHighlightColor, enableFloat and label for all 7 events and auto-reverts`() {
+        val now = 2_000_000L
+        data class AlertSpec(
+            val type: MatchEventType,
+            val side: EventSide,
+            val label: String,
+            val color: String
+        )
+        val specs = listOf(
+            AlertSpec(MatchEventType.GOAL, EventSide.HOME, "GOL!", "#1D4ED8"),
+            AlertSpec(MatchEventType.YELLOW_CARD, EventSide.AWAY, "GIALLO", "#FACC15"),
+            AlertSpec(MatchEventType.RED_CARD, EventSide.HOME, "ROSSO", "#EF4444"),
+            AlertSpec(MatchEventType.DOUBLE_YELLOW, EventSide.AWAY, "ROSSO", "#EF4444"),
+            AlertSpec(MatchEventType.SUBSTITUTION, EventSide.HOME, "CAMBIO", "#38BDF8"),
+            AlertSpec(MatchEventType.VAR_DISALLOWED, EventSide.AWAY, "NO GOL", "#F97316"),
+            AlertSpec(MatchEventType.ADDED_TIME, EventSide.NEUTRAL, "+5'", "#14B8A6"),
+            AlertSpec(MatchEventType.FULLTIME, EventSide.NEUTRAL, "FINALE", "#E2E8F0")
+        )
+
+        specs.forEach { spec ->
+            val alert = PillEventAlert(
+                type = spec.type,
+                side = spec.side,
+                label = spec.label,
+                colorHex = spec.color,
+                untilMs = now + 4000L
+            )
+            val match = sampleMatch(now).copy(activePillAlert = alert)
+            val activePayload = MatchIslandPayloadBuilder.buildPayload(
+                match = match,
+                nowMs = now + 500L,
+                rightSideNoCrestFallback = false,
+                enableFloat = false,
+                pillDisplayMode = PillDisplayMode.CRESTS_AND_SCORE
+            )
+            val paramV2 = JSONObject(activePayload.jsonString).getJSONObject("param_v2")
+            assertTrue("enableFloat should be true during ${spec.type}", paramV2.getBoolean("enableFloat"))
+            assertFalse("islandFirstFloat must stay false for ${spec.type}", paramV2.getBoolean("islandFirstFloat"))
+
+            val paramIsland = paramV2.getJSONObject("param_island")
+            assertEquals(spec.color, paramIsland.getString("highlightColor"))
+            assertEquals(spec.label, activePayload.activeAlertLabel)
+
+            val bigArea = paramIsland.getJSONObject("bigIslandArea")
+            val leftText = bigArea.getJSONObject("imageTextInfoLeft").getJSONObject("textInfo")
+            val rightText = bigArea.getJSONObject("imageTextInfoRight").getJSONObject("textInfo")
+
+            if (spec.side == EventSide.HOME) {
+                assertTrue(leftText.getString("title").contains(spec.label))
+                assertTrue(leftText.getBoolean("showHighlightColor"))
+                assertFalse(rightText.getBoolean("showHighlightColor"))
+            } else {
+                assertTrue(rightText.getString("title").contains(spec.label))
+                assertTrue(rightText.getBoolean("showHighlightColor"))
+                assertFalse(leftText.getBoolean("showHighlightColor"))
+            }
+
+            // Expired alert auto-reverts to clean score without float
+            val expiredPayload = MatchIslandPayloadBuilder.buildPayload(
+                match = match,
+                nowMs = now + 4500L,
+                rightSideNoCrestFallback = false,
+                enableFloat = false,
+                pillDisplayMode = PillDisplayMode.CRESTS_AND_SCORE
+            )
+            val expiredV2 = JSONObject(expiredPayload.jsonString).getJSONObject("param_v2")
+            assertFalse(expiredV2.getBoolean("enableFloat"))
+            assertEquals("2", expiredPayload.leftTitle)
+            assertEquals("1", expiredPayload.rightTitle)
+            assertEquals(null, expiredPayload.activeAlertLabel)
+        }
     }
 }

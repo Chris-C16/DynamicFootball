@@ -16,6 +16,7 @@ data class IslandPayloadResult(
     val highlightColorHex: String,
     val isHomeHighlight: Boolean,
     val isAwayHighlight: Boolean,
+    val activeAlertLabel: String?,
     val smallIslandPicKey: String,
     val isFirstFloat: Boolean,
     val dedupKey: String
@@ -44,43 +45,42 @@ object MatchIslandPayloadBuilder {
         val clock = MatchClock.computeDisplay(match, nowMs)
         val minuteText = clock.label
 
-        val isGoalHighlight = match.isGoalHighlightActive(nowMs)
-        val homeHighlight = isGoalHighlight && match.goalHighlightSide == EventSide.HOME
-        val awayHighlight = isGoalHighlight && match.goalHighlightSide == EventSide.AWAY
+        val activeAlert = match.activeAlertAt(nowMs)
+        val homeHighlight = activeAlert != null && activeAlert.side == EventSide.HOME
+        val awayHighlight = activeAlert != null &&
+            (activeAlert.side == EventSide.AWAY || activeAlert.side == EventSide.NEUTRAL)
 
-        // Mai forzare espansione a banner esterno: gli effetti gol restano dentro la pillola ridotta
+        // Mai aprire banner esterni full card: effetti e testo restano dentro la mini-pillola attorno alla fotocamera
         val islandFirstFloat = false
-        val floatActive = enableFloat
+        val floatActive = enableFloat || activeAlert != null
 
-        val highlightColorHex = when {
-            awayHighlight -> match.awayColorHex
-            homeHighlight -> match.homeColorHex
+        val highlightColorHex = activeAlert?.colorHex ?: when {
             match.lastGoalSide == EventSide.AWAY -> match.awayColorHex
             else -> match.homeColorHex
         }
 
         val leftTitle = when (pillDisplayMode) {
             PillDisplayMode.CRESTS_AND_SCORE -> {
-                if (homeHighlight) "GOL! ${match.homeScore}" else match.homeScore.toString()
+                if (homeHighlight) "${activeAlert!!.label} ${match.homeScore}" else match.homeScore.toString()
             }
             PillDisplayMode.TEXT_TEAMS_AND_SCORE -> {
-                if (homeHighlight) "GOL! ${match.homeScore}" else "${match.homeCode} ${match.homeScore}"
+                if (homeHighlight) "${activeAlert!!.label} ${match.homeScore}" else "${match.homeCode} ${match.homeScore}"
             }
         }
 
         val rightTitle = when {
-            rightSideNoCrestFallback && awayHighlight -> "${match.awayScore} GOL! • $minuteText"
+            rightSideNoCrestFallback && awayHighlight -> "${match.awayScore} ${activeAlert!!.label} • $minuteText"
             rightSideNoCrestFallback -> "${match.awayScore} • $minuteText"
             pillDisplayMode == PillDisplayMode.CRESTS_AND_SCORE -> {
-                if (awayHighlight) "${match.awayScore} GOL!" else match.awayScore.toString()
+                if (awayHighlight) "${match.awayScore} ${activeAlert!!.label}" else match.awayScore.toString()
             }
             else -> {
-                if (awayHighlight) "${match.awayScore} GOL!" else "${match.awayScore} ${match.awayCode}"
+                if (awayHighlight) "${match.awayScore} ${activeAlert!!.label}" else "${match.awayScore} ${match.awayCode}"
             }
         }
 
         val smallIslandPicKey = when {
-            awayHighlight -> PIC_AWAY_KEY
+            awayHighlight && activeAlert?.side == EventSide.AWAY -> PIC_AWAY_KEY
             homeHighlight -> PIC_HOME_KEY
             else -> PIC_SMALL_KEY
         }
@@ -88,7 +88,6 @@ object MatchIslandPayloadBuilder {
         val ticker = "${match.homeCode} ${match.homeScore}-${match.awayScore} ${match.awayCode}"
         val aodTitle = "${match.homeTeam} ${match.homeScore} - ${match.awayScore} ${match.awayTeam}"
 
-        // A-zone (sinistra fotocamera): HyperOS 3 accetta type = 1 (icona a sinistra + testo a destra)
         val leftNode = JSONObject().apply {
             put("type", 1)
             put(
@@ -110,7 +109,6 @@ object MatchIslandPayloadBuilder {
             )
         }
 
-        // B-zone (destra fotocamera): HyperOS 3 specifica type = 2 per [testo + icona a destra]
         val rightNode = when {
             rightSideNoCrestFallback || pillDisplayMode == PillDisplayMode.TEXT_TEAMS_AND_SCORE -> {
                 JSONObject().apply {
@@ -150,7 +148,6 @@ object MatchIslandPayloadBuilder {
             put("imageTextInfoRight", rightNode)
         }
 
-        // Identica struttura di DynamicLyrics (picInfo + combinePicInfo, nessun campo extra non valido)
         val smallIslandArea = JSONObject().apply {
             put(
                 "picInfo",
@@ -199,7 +196,6 @@ object MatchIslandPayloadBuilder {
             put("param_v2", paramV2)
         }
 
-        // Payload custom per compatibilità completa miui.focus.param.custom (come DynamicLyrics / HyperBridge)
         val customRoot = JSONObject().apply {
             put("business", "livematch_football")
             put("ticker", ticker)
@@ -220,6 +216,9 @@ object MatchIslandPayloadBuilder {
             minuteText,
             homeHighlight.toString(),
             awayHighlight.toString(),
+            activeAlert?.type?.name.orEmpty(),
+            activeAlert?.label.orEmpty(),
+            activeAlert?.colorHex.orEmpty(),
             pillDisplayMode.id,
             rightSideNoCrestFallback.toString(),
             floatActive.toString(),
@@ -244,6 +243,7 @@ object MatchIslandPayloadBuilder {
             highlightColorHex = highlightColorHex,
             isHomeHighlight = homeHighlight,
             isAwayHighlight = awayHighlight,
+            activeAlertLabel = activeAlert?.label,
             smallIslandPicKey = smallIslandPicKey,
             isFirstFloat = islandFirstFloat,
             dedupKey = dedupKey

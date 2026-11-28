@@ -85,10 +85,19 @@ class MatchIslandNotifier(context: Context) {
         totalMatchCount: Int,
         enableFloat: Boolean = false,
         isKeyEvent: Boolean = false,
+        allowNetworkFetch: Boolean = false,
         nowMs: Long = System.currentTimeMillis()
     ): Pair<Notification, String> = withContext(Dispatchers.IO) {
-        val homeCrest = TeamCrestRepository.getOrFetchCrest(appContext, match.homeTeam)
-        val awayCrest = TeamCrestRepository.getOrFetchCrest(appContext, match.awayTeam)
+        val homeCrest = if (allowNetworkFetch) {
+            TeamCrestRepository.getOrFetchCrest(appContext, match.homeTeam)
+        } else {
+            TeamCrestRepository.getBestAvailableCrestInstant(appContext, match.homeTeam)
+        }
+        val awayCrest = if (allowNetworkFetch) {
+            TeamCrestRepository.getOrFetchCrest(appContext, match.awayTeam)
+        } else {
+            TeamCrestRepository.getBestAvailableCrestInstant(appContext, match.awayTeam)
+        }
         buildNotificationPairWithCrests(
             match = match,
             homeCrestBitmap = homeCrest.bitmap,
@@ -107,8 +116,8 @@ class MatchIslandNotifier(context: Context) {
         if (match == null) {
             return buildInstantForegroundPlaceholder()
         }
-        val homeInstant = TeamCrestRepository.getOrGenerateFallbackInstant(match.homeTeam).bitmap
-        val awayInstant = TeamCrestRepository.getOrGenerateFallbackInstant(match.awayTeam).bitmap
+        val homeInstant = TeamCrestRepository.getBestAvailableCrestInstant(appContext, match.homeTeam).bitmap
+        val awayInstant = TeamCrestRepository.getBestAvailableCrestInstant(appContext, match.awayTeam).bitmap
         return buildNotificationPairWithCrests(
             match = match,
             homeCrestBitmap = homeInstant,
@@ -129,12 +138,13 @@ class MatchIslandNotifier(context: Context) {
     ): Pair<Notification, String> {
         val homeFocus96 = CrestBitmapProcessor.scaleForIslandIcon(homeCrestBitmap)
         val awayFocus96 = CrestBitmapProcessor.scaleForIslandIcon(awayCrestBitmap)
-        val isGoalHighlight = match.isGoalHighlightActive(nowMs)
+        val activeAlert = match.activeAlertAt(nowMs)
+        val alertSideForSmallIsland = activeAlert?.side?.takeIf { it != EventSide.NEUTRAL }
         val smallCombined96 = CrestBitmapProcessor.buildDualSmallIslandBitmap(
             homeBitmap = homeFocus96,
             awayBitmap = awayFocus96,
-            goalSide = if (isGoalHighlight) match.goalHighlightSide else null,
-            highlightHex = if (match.goalHighlightSide == EventSide.AWAY) match.awayColorHex else match.homeColorHex
+            goalSide = alertSideForSmallIsland,
+            highlightHex = activeAlert?.colorHex ?: match.homeColorHex
         )
 
         val rightFallback = AppPreferences.rightSideNoCrestFallback.value
@@ -195,6 +205,7 @@ class MatchIslandNotifier(context: Context) {
         totalMatchCount: Int,
         enableFloat: Boolean = false,
         isKeyEvent: Boolean = false,
+        allowNetworkFetch: Boolean = false,
         force: Boolean = false,
         nowMs: Long = System.currentTimeMillis()
     ): Boolean {
@@ -203,6 +214,7 @@ class MatchIslandNotifier(context: Context) {
             totalMatchCount = totalMatchCount,
             enableFloat = enableFloat,
             isKeyEvent = isKeyEvent,
+            allowNetworkFetch = allowNetworkFetch,
             nowMs = nowMs
         )
         if (!force && dedupKey == lastStateKey) {
@@ -231,7 +243,7 @@ class MatchIslandNotifier(context: Context) {
     ): Notification {
         ensureChannel()
         val clock = MatchClock.computeDisplay(match, nowMs)
-        val isGoalHighlight = match.isGoalHighlightActive(nowMs)
+        val activeAlert = match.activeAlertAt(nowMs)
 
         val openAppIntent = Intent(appContext, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -266,7 +278,6 @@ class MatchIslandNotifier(context: Context) {
 
         val latestEvent = match.latestEvent()
         val eventType = latestEvent?.type ?: MatchEventType.SCORE_UPDATE
-        val eventFrames = IslandEventIcons.getEventFrames6(eventType, isGoalHighlight)
         val liveDotFrames = IslandEventIcons.getLiveDotFrames()
         val compHeader = match.competitionHeaderText()
 
@@ -306,19 +317,28 @@ class MatchIslandNotifier(context: Context) {
 
             setTextViewText(R.id.tv_match_teams, "${match.homeTeam} - ${match.awayTeam}")
             setTextViewText(R.id.tv_score, "${match.homeScore} - ${match.awayScore}")
-            val scoreColor = if (isGoalHighlight) {
-                runCatching { Color.parseColor(payload.highlightColorHex) }
+            val scoreColor = if (activeAlert != null) {
+                runCatching { Color.parseColor(activeAlert.colorHex) }
                     .getOrDefault(Color.parseColor("#FFFDE047"))
             } else {
                 Color.WHITE
             }
             setTextColor(R.id.tv_score, scoreColor)
 
-            if (isGoalHighlight) {
-                setInt(R.id.ll_minute_badge, "setBackgroundResource", R.drawable.bg_island_badge_goal)
-                setViewVisibility(R.id.vf_live_dot, View.GONE)
-                setTextViewText(R.id.tv_minute_badge, "⚽ GOL! ${clock.label}")
-                setTextColor(R.id.tv_minute_badge, Color.parseColor("#FFFDE68A"))
+            if (activeAlert != null) {
+                if (activeAlert.type == MatchEventType.GOAL) {
+                    setInt(R.id.ll_minute_badge, "setBackgroundResource", R.drawable.bg_island_badge_goal)
+                    setViewVisibility(R.id.vf_live_dot, View.GONE)
+                    setTextViewText(R.id.tv_minute_badge, "⚽ GOL! ${clock.label}")
+                    setTextColor(R.id.tv_minute_badge, Color.parseColor("#FFFDE68A"))
+                } else {
+                    setInt(R.id.ll_minute_badge, "setBackgroundResource", R.drawable.bg_island_badge)
+                    setViewVisibility(R.id.vf_live_dot, View.GONE)
+                    setTextViewText(R.id.tv_minute_badge, "${activeAlert.label} • ${clock.label}")
+                    val badgeColor = runCatching { Color.parseColor(activeAlert.colorHex) }
+                        .getOrDefault(Color.parseColor("#FF86EFAC"))
+                    setTextColor(R.id.tv_minute_badge, badgeColor)
+                }
             } else {
                 setInt(R.id.ll_minute_badge, "setBackgroundResource", R.drawable.bg_island_badge)
                 if (clock.isTicking) {
@@ -336,12 +356,7 @@ class MatchIslandNotifier(context: Context) {
 
             setProgressBar(R.id.pb_match_progress, clock.maxProgress, clock.progress, false)
 
-            setImageViewBitmap(R.id.iv_event_frame_0, eventFrames[0])
-            setImageViewBitmap(R.id.iv_event_frame_1, eventFrames[1])
-            setImageViewBitmap(R.id.iv_event_frame_2, eventFrames[2])
-            setImageViewBitmap(R.id.iv_event_frame_3, eventFrames[3])
-            setImageViewBitmap(R.id.iv_event_frame_4, eventFrames[4])
-            setImageViewBitmap(R.id.iv_event_frame_5, eventFrames[5])
+            setImageViewResource(R.id.iv_event_icon, resolveEventIconResId(eventType))
             setTextViewText(R.id.tv_last_event, match.latestEventSummary())
 
             setViewVisibility(
@@ -390,5 +405,19 @@ class MatchIslandNotifier(context: Context) {
             .setContentIntent(openAppPending)
             .addExtras(focusExtras)
             .build()
+    }
+
+    private fun resolveEventIconResId(eventType: MatchEventType): Int {
+        return when (eventType) {
+            MatchEventType.GOAL -> R.drawable.ic_event_goal
+            MatchEventType.YELLOW_CARD -> R.drawable.ic_event_yellow_card
+            MatchEventType.RED_CARD, MatchEventType.DOUBLE_YELLOW -> R.drawable.ic_event_red_card
+            MatchEventType.SUBSTITUTION -> R.drawable.ic_event_substitution
+            MatchEventType.VAR_DISALLOWED -> R.drawable.ic_event_var
+            MatchEventType.ADDED_TIME, MatchEventType.EXTRA_TIME, MatchEventType.PENALTIES -> R.drawable.ic_event_added_time
+            MatchEventType.FULLTIME -> R.drawable.ic_event_fulltime
+            MatchEventType.KICKOFF, MatchEventType.SECOND_HALF, MatchEventType.HALFTIME -> R.drawable.ic_event_kickoff
+            MatchEventType.SCORE_UPDATE -> R.drawable.ic_event_goal
+        }
     }
 }

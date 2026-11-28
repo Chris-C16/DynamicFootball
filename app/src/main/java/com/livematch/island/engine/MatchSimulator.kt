@@ -9,6 +9,8 @@ import com.livematch.island.model.LiveMatch
 import com.livematch.island.model.RawNotificationLogEntry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 data class SimulatorConfig(
@@ -148,15 +150,13 @@ object MatchSimulator {
             simulateKickoff(appCtx, scope, config)
             return
         }
-        scope.launch(Dispatchers.IO) {
-            MatchStateRepository.advanceMatchClockForSimulation(current.id, deltaMinutes)
-            MatchIslandForegroundService.syncNow(
-                context = appCtx,
-                forceFloat = false,
-                isCriticalEvent = true,
-                forceNotify = true
-            )
-        }
+        MatchStateRepository.advanceMatchClockForSimulation(current.id, deltaMinutes)
+        MatchIslandForegroundService.syncNow(
+            context = appCtx,
+            forceFloat = true,
+            isCriticalEvent = true,
+            forceNotify = true
+        )
     }
 
     fun simulateHalfTime(context: Context, scope: CoroutineScope, config: SimulatorConfig = SimulatorConfig()) {
@@ -191,7 +191,7 @@ object MatchSimulator {
 
     fun simulateSecondMatch(context: Context, scope: CoroutineScope) {
         val existing = MatchStateRepository.getSnapshotMatches().firstOrNull {
-            it.homeTeam.equals(SECONDARY_HOME, ignoreCase = true)
+            it.isDemo && it.homeTeam.equals(SECONDARY_HOME, ignoreCase = true)
         }
         val h = if (existing == null) 1 else existing.homeScore + 1
         val a = existing?.awayScore ?: 1
@@ -213,12 +213,13 @@ object MatchSimulator {
     }
 
     private fun matchingOrActive(config: SimulatorConfig): LiveMatch? {
-        return MatchStateRepository.getActiveMatch()
+        return MatchStateRepository.getActiveMatch()?.takeIf { it.isDemo }
             ?: MatchStateRepository.getSnapshotMatches().firstOrNull {
-                it.homeTeam.equals(config.homeTeam, ignoreCase = true) &&
+                it.isDemo &&
+                    it.homeTeam.equals(config.homeTeam, ignoreCase = true) &&
                     it.awayTeam.equals(config.awayTeam, ignoreCase = true)
             }
-            ?: MatchStateRepository.getSnapshotMatches().firstOrNull()
+            ?: MatchStateRepository.getSnapshotMatches().firstOrNull { it.isDemo }
     }
 
     private fun currentMinuteOr(match: LiveMatch?, fallback: Int): Int {
@@ -239,11 +240,12 @@ object MatchSimulator {
         MatchStateRepository.init(appCtx)
 
         val nowMs = System.currentTimeMillis()
+        val demoMatches = MatchStateRepository.getSnapshotMatches().filter { it.isDemo }
         val parsed = DirettaNotificationParser.parseNotification(
             title = title,
             bigText = body,
             text = body,
-            existingMatches = MatchStateRepository.getSnapshotMatches()
+            existingMatches = demoMatches
         )
         val outcome = parsed.joinToString(" | ") { u ->
             "${u.eventType.name} ${u.homeTeam} ${u.homeScore}-${u.awayScore} ${u.awayTeam} (${u.scorerOrDetail})"
@@ -260,67 +262,70 @@ object MatchSimulator {
             )
         )
 
+        if (parsed.isEmpty()) return
+
         val highlightDurationMs = AppPreferences.goalHighlightSeconds.value * 1000L
-        var anyGoal = false
+        var anyAlert = false
         var anyCritical = false
+        val ingestedMatches = mutableListOf<LiveMatch>()
+
+        val isKo = config.matchdayOrRound.contains("Ottavi", true) ||
+            config.matchdayOrRound.contains("Quarti", true) ||
+            config.matchdayOrRound.contains("Semifinale", true) ||
+            config.matchdayOrRound.contains("Finale", true)
+
+        for (u in parsed) {
+            val res = MatchStateRepository.ingestParsedUpdate(
+                parsed = u,
+                nowMs = nowMs,
+                goalHighlightDurationMs = highlightDurationMs,
+                isDemo = true
+            )
+            if (res.goalHighlightTriggered || res.match.isAnyAlertActive(nowMs)) anyAlert = true
+            if (res.isCriticalEvent) anyCritical = true
+
+            // Keep Simulator catalog metadata consistent (never overwrite from external API)
+            MatchStateRepository.updateMatchLeagueMetadata(
+                matchId = res.match.id,
+                competitionName = config.competitionName,
+                matchdayOrRound = config.matchdayOrRound,
+                competitionAccentHex = LeagueStandingsRepository.accentForCompetition(config.competitionName),
+                homeRank = config.homeRank,
+                awayRank = config.awayRank,
+                isKnockout = isKo
+            )
+            ingestedMatches += res.match
+        }
+
+        // Instant start (< 50ms) with cached/vector crests before any background download
+        MatchIslandForegroundService.syncNow(
+            context = appCtx,
+            forceFloat = anyAlert || anyCritical,
+            isCriticalEvent = anyCritical || anyAlert,
+            forceNotify = true
+        )
 
         scope.launch(Dispatchers.IO) {
-            for (u in parsed) {
-                val res = MatchStateRepository.ingestParsedUpdate(
-                    parsed = u,
-                    nowMs = nowMs,
-                    goalHighlightDurationMs = highlightDurationMs
-                )
-                if (res.goalHighlightTriggered) anyGoal = true
-                if (res.isCriticalEvent) anyCritical = true
-
-                // Apply simulator competition, matchday & standings rank immediately
-                val isKo = config.matchdayOrRound.contains("Ottavi", true) ||
-                    config.matchdayOrRound.contains("Quarti", true) ||
-                    config.matchdayOrRound.contains("Semifinale", true) ||
-                    config.matchdayOrRound.contains("Finale", true)
-                MatchStateRepository.updateMatchLeagueMetadata(
-                    matchId = res.match.id,
-                    competitionName = config.competitionName,
-                    matchdayOrRound = config.matchdayOrRound,
-                    competitionAccentHex = LeagueStandingsRepository.accentForCompetition(config.competitionName),
-                    homeRank = config.homeRank,
-                    awayRank = config.awayRank,
-                    isKnockout = isKo
-                )
-
-                val espnEnrich = LeagueStandingsRepository.enrichMatchFromEspn(
-                    context = appCtx,
-                    homeTeam = u.homeTeam,
-                    awayTeam = u.awayTeam,
-                    preferredCompetition = config.competitionName
-                )
-                val hc = TeamCrestRepository.getOrFetchCrest(appCtx, u.homeTeam, espnEnrich?.homeLogoUrl)
-                val ac = TeamCrestRepository.getOrFetchCrest(appCtx, u.awayTeam, espnEnrich?.awayLogoUrl)
+            for (match in ingestedMatches) {
+                val (hc, ac) = coroutineScope {
+                    val hDef = async { TeamCrestRepository.getOrFetchCrest(appCtx, match.homeTeam) }
+                    val aDef = async { TeamCrestRepository.getOrFetchCrest(appCtx, match.awayTeam) }
+                    hDef.await() to aDef.await()
+                }
                 MatchStateRepository.updateTeamCrestColors(
-                    matchId = res.match.id,
+                    matchId = match.id,
                     homeColorHex = hc.dominantColorHex,
                     awayColorHex = ac.dominantColorHex
                 )
-                if (espnEnrich != null) {
-                    MatchStateRepository.updateMatchLeagueMetadata(
-                        matchId = res.match.id,
-                        competitionName = espnEnrich.competitionName,
-                        matchdayOrRound = espnEnrich.matchdayOrRound.ifBlank { config.matchdayOrRound },
-                        competitionAccentHex = espnEnrich.competitionAccentHex,
-                        homeRank = espnEnrich.homeRank ?: config.homeRank,
-                        awayRank = espnEnrich.awayRank ?: config.awayRank,
-                        isKnockout = espnEnrich.isKnockout
+                if (!hc.isFallbackShield || !ac.isFallbackShield) {
+                    MatchIslandForegroundService.syncNow(
+                        context = appCtx,
+                        forceFloat = false,
+                        isCriticalEvent = false,
+                        forceNotify = true
                     )
                 }
             }
-
-            MatchIslandForegroundService.syncNow(
-                context = appCtx,
-                forceFloat = anyGoal || anyCritical,
-                isCriticalEvent = anyCritical || anyGoal,
-                forceNotify = true
-            )
         }
     }
 }

@@ -23,7 +23,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 class MatchIslandForegroundService : Service() {
@@ -75,6 +77,7 @@ class MatchIslandForegroundService : Service() {
     private var powerManager: PowerManager? = null
     private var alarmManager: AlarmManager? = null
     private var syncJob: Job? = null
+    private var crestFetchJob: Job? = null
     private var isForegroundActive = false
     private var isScreenReceiverRegistered = false
 
@@ -156,6 +159,7 @@ class MatchIslandForegroundService : Service() {
             isScreenReceiverRegistered = false
         }
         syncJob?.cancel()
+        crestFetchJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -238,37 +242,76 @@ class MatchIslandForegroundService : Service() {
 
         syncJob?.cancel()
         syncJob = serviceScope.launch {
-            val homeCrest = TeamCrestRepository.getOrFetchCrest(applicationContext, active.homeTeam)
-            val awayCrest = TeamCrestRepository.getOrFetchCrest(applicationContext, active.awayTeam)
+            val instantHome = TeamCrestRepository.getBestAvailableCrestInstant(applicationContext, active.homeTeam)
+            val instantAway = TeamCrestRepository.getBestAvailableCrestInstant(applicationContext, active.awayTeam)
             MatchStateRepository.updateTeamCrestColors(
                 matchId = active.id,
-                homeColorHex = homeCrest.dominantColorHex,
-                awayColorHex = awayCrest.dominantColorHex
+                homeColorHex = instantHome.dominantColorHex,
+                awayColorHex = instantAway.dominantColorHex
             )
 
             val refreshedActive = MatchStateRepository.getActiveMatch() ?: return@launch
             val count = MatchStateRepository.getSnapshotMatches().size
             val ts = System.currentTimeMillis()
-            val highlightNow = refreshedActive.isGoalHighlightActive(ts)
+            val activeAlert = refreshedActive.activeAlertAt(ts)
             notifier.notifyIfChanged(
                 match = refreshedActive,
                 totalMatchCount = count,
                 enableFloat = false,
-                isKeyEvent = isCriticalEvent || highlightNow,
-                force = forceNotify || highlightNow || forceFloat,
+                isKeyEvent = isCriticalEvent || activeAlert != null,
+                allowNetworkFetch = false,
+                force = forceNotify || activeAlert != null || forceFloat,
                 nowMs = ts
             )
 
             scheduleHighlightResetIfNeeded(refreshedActive, ts)
             scheduleNextMinuteTick()
             scheduleNextCleanup(ts)
+
+            val homeReady = TeamCrestRepository.isCrestResolvedOrNegativeCached(applicationContext, refreshedActive.homeTeam)
+            val awayReady = TeamCrestRepository.isCrestResolvedOrNegativeCached(applicationContext, refreshedActive.awayTeam)
+            if (!homeReady || !awayReady) {
+                val targetMatchId = refreshedActive.id
+                val targetHomeTeam = refreshedActive.homeTeam
+                val targetAwayTeam = refreshedActive.awayTeam
+                crestFetchJob?.cancel()
+                crestFetchJob = serviceScope.launch(Dispatchers.IO) {
+                    val (hc, ac) = coroutineScope {
+                        val hDef = async { TeamCrestRepository.getOrFetchCrest(applicationContext, targetHomeTeam) }
+                        val aDef = async { TeamCrestRepository.getOrFetchCrest(applicationContext, targetAwayTeam) }
+                        hDef.await() to aDef.await()
+                    }
+                    MatchStateRepository.updateTeamCrestColors(
+                        matchId = targetMatchId,
+                        homeColorHex = hc.dominantColorHex,
+                        awayColorHex = ac.dominantColorHex
+                    )
+                    if (!hc.isFallbackShield || !ac.isFallbackShield) {
+                        val currentActive = MatchStateRepository.getActiveMatch()
+                        if (currentActive?.id == targetMatchId) {
+                            val nowPost = System.currentTimeMillis()
+                            val currentCount = MatchStateRepository.getSnapshotMatches().size
+                            notifier.notifyIfChanged(
+                                match = currentActive,
+                                totalMatchCount = currentCount,
+                                enableFloat = false,
+                                isKeyEvent = false,
+                                allowNetworkFetch = false,
+                                force = true,
+                                nowMs = nowPost
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
     private fun scheduleHighlightResetIfNeeded(match: com.livematch.island.model.LiveMatch, nowMs: Long) {
         handler.removeCallbacks(highlightResetRunnable)
-        if (match.isGoalHighlightActive(nowMs)) {
-            val remainingMs = (match.goalHighlightUntilMs - nowMs).coerceAtLeast(300L)
+        val alert = match.activeAlertAt(nowMs)
+        if (alert != null) {
+            val remainingMs = (alert.untilMs - nowMs).coerceAtLeast(300L)
             handler.postDelayed(highlightResetRunnable, remainingMs)
         }
     }

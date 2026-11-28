@@ -182,23 +182,35 @@ fun MyTeamsSummaryCard(
 
         Spacer(Modifier.height(10.dp))
 
-        // Filtro rapido: Tutte vs Solo le mie squadre preferite
+        val showAllMatches = !onlyFavs || favorites.isEmpty()
+
+        // Filtro rapido: Mostra tutte vs Solo le mie squadre preferite
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(Color.White.copy(alpha = 0.06f))
-                .clickable { AppPreferences.setOnlyFavoriteTeamsFilter(context, !onlyFavs) }
+                .clickable {
+                    if (showAllMatches) {
+                        if (favorites.isEmpty()) {
+                            onOpenManageSheet()
+                        } else {
+                            AppPreferences.setOnlyFavoriteTeamsFilter(context, true)
+                        }
+                    } else {
+                        AppPreferences.setOnlyFavoriteTeamsFilter(context, false)
+                    }
+                }
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                 Text(
-                    text = if (onlyFavs) "Solo le mie squadre preferite" else "Tutte le partite da Diretta",
+                    text = if (showAllMatches) "Mostra tutte le partite da Diretta" else "Solo squadre preferite selezionate",
                     fontFamily = font,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 13.sp,
-                    color = if (onlyFavs) Color(0xFFFDE68A) else Color.White
+                    color = if (showAllMatches) Color.White else Color(0xFFFDE68A)
                 )
                 Text(
                     text = "Le notifiche live arrivano automaticamente dalle partite seguite su Diretta/Flashscore.",
@@ -209,13 +221,21 @@ fun MyTeamsSummaryCard(
                 )
             }
             Switch(
-                checked = onlyFavs,
-                onCheckedChange = { AppPreferences.setOnlyFavoriteTeamsFilter(context, it) },
+                checked = showAllMatches,
+                onCheckedChange = { wantShowAll ->
+                    if (wantShowAll) {
+                        AppPreferences.setOnlyFavoriteTeamsFilter(context, false)
+                    } else if (favorites.isEmpty()) {
+                        onOpenManageSheet()
+                    } else {
+                        AppPreferences.setOnlyFavoriteTeamsFilter(context, true)
+                    }
+                },
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = Color.White,
-                    checkedTrackColor = Color(0xFFF59E0B),
+                    checkedTrackColor = Color(0xFF22C55E),
                     uncheckedThumbColor = Color(0xFFCBD5E1),
-                    uncheckedTrackColor = Color.White.copy(alpha = 0.18f)
+                    uncheckedTrackColor = Color(0xFFF59E0B).copy(alpha = 0.45f)
                 )
             )
         }

@@ -30,12 +30,23 @@ enum class MatchEventType(
     DOUBLE_YELLOW("2Y", true),
     RED_CARD("RC", true),
     SUBSTITUTION("SUB", false),
+    ADDED_TIME("+", false),
     HALFTIME("HT", true),
     SECOND_HALF("▶", true),
     EXTRA_TIME("ET", true),
     PENALTIES("PEN", true),
     FULLTIME("FT", true),
     SCORE_UPDATE("•", false)
+}
+
+data class PillEventAlert(
+    val type: MatchEventType,
+    val side: EventSide,
+    val label: String,
+    val colorHex: String,
+    val untilMs: Long
+) {
+    fun isActive(nowMs: Long): Boolean = untilMs > nowMs
 }
 
 data class MatchEvent(
@@ -74,6 +85,7 @@ data class LiveMatch(
     val lastGoalSide: EventSide? = null,
     val goalHighlightSide: EventSide? = null,
     val goalHighlightUntilMs: Long = 0L,
+    val activePillAlert: PillEventAlert? = null,
     val fullTimeReachedAtMs: Long? = null,
     val homeColorHex: String = "#38BDF8",
     val awayColorHex: String = "#F43F5E",
@@ -83,15 +95,41 @@ data class LiveMatch(
     val homeRank: Int? = null,
     val awayRank: Int? = null,
     val isKnockout: Boolean = false,
+    val isDemo: Boolean = false,
     val updatedAtMs: Long = anchorTimestampMs,
     val startedAtMs: Long = anchorTimestampMs
 ) {
     val finishedAtMs: Long?
         get() = fullTimeReachedAtMs
 
-    fun isGoalHighlightActive(nowMs: Long): Boolean {
-        return goalHighlightSide != null && goalHighlightUntilMs > nowMs
+    fun activeAlertAt(nowMs: Long): PillEventAlert? {
+        val explicit = activePillAlert
+        if (explicit != null && explicit.isActive(nowMs)) {
+            return explicit
+        }
+        val legacySide = goalHighlightSide
+        if (legacySide != null && goalHighlightUntilMs > nowMs) {
+            val teamColor = when (legacySide) {
+                EventSide.AWAY -> awayColorHex
+                else -> homeColorHex
+            }
+            return PillEventAlert(
+                type = MatchEventType.GOAL,
+                side = legacySide,
+                label = "GOL!",
+                colorHex = teamColor,
+                untilMs = goalHighlightUntilMs
+            )
+        }
+        return null
     }
+
+    fun isGoalHighlightActive(nowMs: Long): Boolean {
+        val alert = activeAlertAt(nowMs)
+        return alert?.type == MatchEventType.GOAL
+    }
+
+    fun isAnyAlertActive(nowMs: Long): Boolean = activeAlertAt(nowMs) != null
 
     fun latestEvent(): MatchEvent? = timeline.firstOrNull()
 
@@ -134,8 +172,9 @@ object TeamIdentityHelper {
         return normalized.ifBlank { "team" }
     }
 
-    fun buildMatchId(homeTeam: String, awayTeam: String): String {
-        return "${normalizeTeamSlug(homeTeam)}__vs__${normalizeTeamSlug(awayTeam)}"
+    fun buildMatchId(homeTeam: String, awayTeam: String, isDemo: Boolean = false): String {
+        val base = "${normalizeTeamSlug(homeTeam)}__vs__${normalizeTeamSlug(awayTeam)}"
+        return if (isDemo) "demo__$base" else base
     }
 
     fun generateTeamCode(teamName: String): String {

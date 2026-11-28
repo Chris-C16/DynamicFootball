@@ -14,14 +14,15 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.livematch.island.AppPreferences
-import com.livematch.island.crests.LeagueStandingsRepository
 import com.livematch.island.crests.TeamCrestRepository
 import com.livematch.island.island.MatchIslandForegroundService
 import com.livematch.island.model.RawNotificationLogEntry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
@@ -187,7 +188,7 @@ class DirettaListenerService : NotificationListenerService() {
             text = extracted.text,
             subText = extracted.subText,
             textLines = extracted.textLines,
-            existingMatches = MatchStateRepository.getSnapshotMatches()
+            existingMatches = MatchStateRepository.getSnapshotMatches().filter { !it.isDemo }
         )
         val parsedUpdates = parseReport.updates
 
@@ -222,60 +223,53 @@ class DirettaListenerService : NotificationListenerService() {
         val highlightDurationMs = AppPreferences.goalHighlightSeconds.value * 1000L
         var anyChanged = false
         var anyCritical = false
-        var anyGoalHighlight = false
+        var anyAlertTriggered = false
 
         for (update in filteredUpdates) {
             val result = MatchStateRepository.ingestParsedUpdate(
                 parsed = update,
                 nowMs = nowMs,
-                goalHighlightDurationMs = highlightDurationMs
+                goalHighlightDurationMs = highlightDurationMs,
+                isDemo = false
             )
             if (result.changed) anyChanged = true
             if (result.isCriticalEvent) anyCritical = true
-            if (result.goalHighlightTriggered) anyGoalHighlight = true
+            if (result.goalHighlightTriggered || result.match.isAnyAlertActive(nowMs)) {
+                anyAlertTriggered = true
+            }
 
-            scope.launch {
-                val enrichment = LeagueStandingsRepository.enrichMatchFromEspn(
-                    context = applicationContext,
-                    homeTeam = update.homeTeam,
-                    awayTeam = update.awayTeam,
-                    preferredCompetition = result.match.competitionName
-                )
-                val homeCrest = TeamCrestRepository.getOrFetchCrest(
-                    context = applicationContext,
-                    teamName = update.homeTeam,
-                    preferredLogoUrl = enrichment?.homeLogoUrl
-                )
-                val awayCrest = TeamCrestRepository.getOrFetchCrest(
-                    context = applicationContext,
-                    teamName = update.awayTeam,
-                    preferredLogoUrl = enrichment?.awayLogoUrl
-                )
-                MatchStateRepository.updateTeamCrestColors(
-                    matchId = result.match.id,
-                    homeColorHex = homeCrest.dominantColorHex,
-                    awayColorHex = awayCrest.dominantColorHex
-                )
-
-                var enrichedMeta = false
-                if (enrichment != null) {
-                    enrichedMeta = MatchStateRepository.updateMatchLeagueMetadata(
+            if (!TeamCrestRepository.isCrestResolvedOrNegativeCached(applicationContext, update.homeTeam) ||
+                !TeamCrestRepository.isCrestResolvedOrNegativeCached(applicationContext, update.awayTeam)
+            ) {
+                scope.launch(Dispatchers.IO) {
+                    val (homeCrest, awayCrest) = coroutineScope {
+                        val hDef = async {
+                            TeamCrestRepository.getOrFetchCrest(
+                                context = applicationContext,
+                                teamName = update.homeTeam
+                            )
+                        }
+                        val aDef = async {
+                            TeamCrestRepository.getOrFetchCrest(
+                                context = applicationContext,
+                                teamName = update.awayTeam
+                            )
+                        }
+                        hDef.await() to aDef.await()
+                    }
+                    MatchStateRepository.updateTeamCrestColors(
                         matchId = result.match.id,
-                        competitionName = enrichment.competitionName,
-                        matchdayOrRound = enrichment.matchdayOrRound,
-                        competitionAccentHex = enrichment.competitionAccentHex,
-                        homeRank = enrichment.homeRank,
-                        awayRank = enrichment.awayRank,
-                        isKnockout = enrichment.isKnockout
+                        homeColorHex = homeCrest.dominantColorHex,
+                        awayColorHex = awayCrest.dominantColorHex
                     )
-                }
-                if (enrichedMeta) {
-                    MatchIslandForegroundService.syncNow(
-                        context = applicationContext,
-                        forceFloat = false,
-                        isCriticalEvent = false,
-                        forceNotify = false
-                    )
+                    if (!homeCrest.isFallbackShield || !awayCrest.isFallbackShield) {
+                        MatchIslandForegroundService.syncNow(
+                            context = applicationContext,
+                            forceFloat = false,
+                            isCriticalEvent = false,
+                            forceNotify = true
+                        )
+                    }
                 }
             }
         }
@@ -283,9 +277,9 @@ class DirettaListenerService : NotificationListenerService() {
         if (anyChanged) {
             MatchIslandForegroundService.syncNow(
                 context = applicationContext,
-                forceFloat = anyGoalHighlight || anyCritical,
-                isCriticalEvent = anyCritical || anyGoalHighlight,
-                forceNotify = anyGoalHighlight || anyCritical
+                forceFloat = anyAlertTriggered || anyCritical,
+                isCriticalEvent = anyCritical || anyAlertTriggered,
+                forceNotify = anyAlertTriggered || anyCritical
             )
         }
 

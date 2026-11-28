@@ -2,6 +2,8 @@ package com.livematch.island.engine
 
 import android.app.Notification
 import android.os.Bundle
+import java.text.Normalizer
+import java.util.Locale
 
 data class ExtractedNotificationText(
     val title: String,
@@ -31,6 +33,15 @@ data class ExtractedNotificationText(
 }
 
 object NotificationTextExtractor {
+
+    fun normalizeForKeywordFilter(raw: String): String {
+        if (raw.isBlank()) return ""
+        return Normalizer.normalize(raw.lowercase(Locale.ROOT), Normalizer.Form.NFD)
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .replace(Regex("[^a-z0-9]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
 
     fun shouldIgnoreNotification(
         notificationFlags: Int,

@@ -108,9 +108,9 @@ object IslandEventIcons {
             MatchEventType.SUBSTITUTION -> getSubstitutionFrames()
             MatchEventType.VAR_DISALLOWED -> getVarMonitorFrames()
             MatchEventType.PENALTIES -> getPenaltyFrames()
-            MatchEventType.KICKOFF, MatchEventType.SECOND_HALF -> getPlayWhistleFrames("#4ADE80", "#16A34A", "kickoff")
+            MatchEventType.KICKOFF, MatchEventType.SECOND_HALF -> getPlayWhistleFrames("#22C55E", "#15803D", "kickoff")
             MatchEventType.HALFTIME -> getPauseFrames()
-            MatchEventType.EXTRA_TIME -> getExtraTimeFrames()
+            MatchEventType.EXTRA_TIME, MatchEventType.ADDED_TIME -> getExtraTimeFrames()
             MatchEventType.FULLTIME -> getFullTimeFinishFrames()
             MatchEventType.SCORE_UPDATE -> listOf(drawFootballFrame(0f, 1f, false))
         }

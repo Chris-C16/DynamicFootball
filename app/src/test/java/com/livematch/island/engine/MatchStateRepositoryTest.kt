@@ -280,4 +280,91 @@ class MatchStateRepositoryTest {
         val res = MatchStateRepository.ingestParsedUpdate(lateYellow, nowMs = t0 + 46L * 60_000L)
         assertEquals("45+2'", res.match.timeline.first().minuteDisplay)
     }
+
+    @Test
+    fun `separates Demo from Real matches and never leaks fake league or rank metadata`() {
+        val t0 = 12_000_000L
+        val demoGoal = DirettaNotificationParser.parseNotification("GOL! Inter 2 - 1 Milan", "68' Lautaro").first()
+        val demoRes = MatchStateRepository.ingestParsedUpdate(demoGoal, nowMs = t0, isDemo = true)
+        MatchStateRepository.updateMatchLeagueMetadata(
+            matchId = demoRes.match.id,
+            competitionName = "Serie A",
+            matchdayOrRound = "Giornata 14",
+            competitionAccentHex = "#0EA5E9",
+            homeRank = 1,
+            awayRank = 4,
+            isKnockout = false
+        )
+        assertTrue(MatchStateRepository.getActiveMatch()?.isDemo == true)
+
+        // Real match arrives with same teams: must clear demo match and start clean 0-0 with no fake league/rank
+        val realKickoff = DirettaNotificationParser.parseNotification("Inter - Milan", "1' Calcio d'inizio").first()
+        val realRes = MatchStateRepository.ingestParsedUpdate(realKickoff, nowMs = t0 + 5000L, isDemo = false)
+        assertFalse(realRes.match.isDemo)
+        assertEquals(0, realRes.match.homeScore)
+        assertEquals(0, realRes.match.awayScore)
+        assertEquals("", realRes.match.competitionName)
+        assertEquals(null, realRes.match.homeRank)
+        assertEquals(null, realRes.match.awayRank)
+        assertEquals(1, MatchStateRepository.getSnapshotMatches().size)
+    }
+
+    @Test
+    fun `populates PillEventAlert for card, sub, VAR, added time, fulltime and clears properly`() {
+        val t0 = 13_000_000L
+        val kickoff = DirettaNotificationParser.parseNotification("Inter - Milan", "1' Calcio d'inizio").first()
+        val res0 = MatchStateRepository.ingestParsedUpdate(kickoff, nowMs = t0, isDemo = true)
+
+        val yellow = DirettaNotificationParser.parseNotification(
+            title = "Inter 0 - 0 Milan",
+            text = "🟨 22' Ammonizione Barella (Inter)",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).first()
+        val yellowRes = MatchStateRepository.ingestParsedUpdate(yellow, nowMs = t0 + 1000L, isDemo = true)
+        assertEquals("GIALLO", yellowRes.match.activeAlertAt(t0 + 1500L)?.label)
+        assertEquals("#FACC15", yellowRes.match.activeAlertAt(t0 + 1500L)?.colorHex)
+
+        val red = DirettaNotificationParser.parseNotification(
+            title = "Inter 0 - 0 Milan",
+            text = "🟥 35' Espulsione Theo Hernandez (Milan)",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).first()
+        val redRes = MatchStateRepository.ingestParsedUpdate(red, nowMs = t0 + 2000L, isDemo = true)
+        assertEquals("ROSSO", redRes.match.activeAlertAt(t0 + 2500L)?.label)
+        assertEquals(EventSide.AWAY, redRes.match.activeAlertAt(t0 + 2500L)?.side)
+
+        val sub = DirettaNotificationParser.parseNotification(
+            title = "Inter 0 - 0 Milan",
+            text = "🔄 60' Sostituzione Frattesi per Mkhitaryan (Inter)",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).first()
+        val subRes = MatchStateRepository.ingestParsedUpdate(sub, nowMs = t0 + 3000L, isDemo = true)
+        assertEquals("CAMBIO", subRes.match.activeAlertAt(t0 + 3500L)?.label)
+        assertEquals("#38BDF8", subRes.match.activeAlertAt(t0 + 3500L)?.colorHex)
+
+        val varOff = DirettaNotificationParser.parseNotification(
+            title = "Inter - Milan 0:0",
+            text = "❌ 70' Gol annullato (VAR)",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).first()
+        val varRes = MatchStateRepository.ingestParsedUpdate(varOff, nowMs = t0 + 4000L, isDemo = true)
+        assertEquals("NO GOL", varRes.match.activeAlertAt(t0 + 4500L)?.label)
+        assertEquals("#F97316", varRes.match.activeAlertAt(t0 + 4500L)?.colorHex)
+
+        val advanced = MatchStateRepository.advanceMatchClockForSimulation(res0.match.id, 5, nowMs = t0 + 5000L)
+        assertEquals("+5'", advanced?.activeAlertAt(t0 + 5500L)?.label)
+        assertEquals("#14B8A6", advanced?.activeAlertAt(t0 + 5500L)?.colorHex)
+
+        val ft = DirettaNotificationParser.parseNotification(
+            title = "Inter 0 - 0 Milan",
+            text = "FT • Fine partita",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).first()
+        val ftRes = MatchStateRepository.ingestParsedUpdate(ft, nowMs = t0 + 6000L, isDemo = true)
+        assertEquals("FINALE", ftRes.match.activeAlertAt(t0 + 6500L)?.label)
+        assertEquals("#E2E8F0", ftRes.match.activeAlertAt(t0 + 6500L)?.colorHex)
+
+        MatchStateRepository.clearGoalHighlight(res0.match.id)
+        assertNull(MatchStateRepository.getActiveMatch()?.activeAlertAt(t0 + 6600L))
+    }
 }

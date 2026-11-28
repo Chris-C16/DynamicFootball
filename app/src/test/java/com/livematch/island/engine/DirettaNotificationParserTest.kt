@@ -480,4 +480,42 @@ class DirettaNotificationParserTest {
         assertEquals(MatchEventType.GOAL, knockoutGoal.eventType)
         assertEquals("Ottavi", knockoutGoal.matchdayOrRound)
     }
+
+    @Test
+    fun `blocks single and grouped InboxStyle lineup notifications completely`() {
+        val existingGuidonia = existingMatch(home = "Guidonia", away = "Campobasso", homeScore = 0, awayScore = 0)
+
+        // Single notification: Guidonia - Campobasso | Le Formazioni sono disponibili.
+        val singleReport = DirettaNotificationParser.parseNotificationWithReport(
+            title = "Guidonia - Campobasso",
+            text = "Le Formazioni sono disponibili.",
+            existingMatches = listOf(existingGuidonia)
+        )
+        assertTrue(singleReport.updates.isEmpty())
+        assertEquals(DirettaNotificationParser.IGNORE_REASON_PREMATCH_OR_RATING, singleReport.ignoreReason)
+
+        // Grouped InboxStyle (EXTRA_TEXT_LINES) with lineups across multiple matches
+        val groupedReport = DirettaNotificationParser.parseNotificationWithReport(
+            title = "2 nuovi aggiornamenti",
+            text = "Frosinone - Parma Le Formazioni sono disponibili.",
+            textLines = listOf(
+                "Frosinone - Parma Le Formazioni sono disponibili.",
+                "Guidonia - Campobasso Le Formazioni sono disponibili."
+            ),
+            existingMatches = listOf(existingGuidonia)
+        )
+        assertTrue(groupedReport.updates.isEmpty())
+
+        // Accent / case / punctuation / synonym variations
+        val variants = listOf(
+            "Inter - Milan" to "Le FORMAZIONI ufficiali!",
+            "Frosinone - Parma" to "Line-up disponibile",
+            "Guidonia - Campobasso" to "Starting XI confermato • in panchina Rossi",
+            "Napoli - Roma" to "Probabili formazioni e quote"
+        )
+        variants.forEach { (title, body) ->
+            val res = DirettaNotificationParser.parseNotification(title = title, text = body)
+            assertTrue("Expected empty updates for '$title | $body'", res.isEmpty())
+        }
+    }
 }

@@ -112,13 +112,13 @@ fun HomeScreen(
     val awayTeamName = activeMatch?.awayTeam ?: "Milan"
 
     val homeCrestBitmap by produceState<Bitmap?>(
-        initialValue = TeamCrestRepository.getOrGenerateFallbackInstant(homeTeamName).bitmap,
+        initialValue = TeamCrestRepository.getBestAvailableCrestInstant(context, homeTeamName).bitmap,
         key1 = homeTeamName
     ) {
         value = TeamCrestRepository.getOrFetchCrest(context, homeTeamName).bitmap
     }
     val awayCrestBitmap by produceState<Bitmap?>(
-        initialValue = TeamCrestRepository.getOrGenerateFallbackInstant(awayTeamName).bitmap,
+        initialValue = TeamCrestRepository.getBestAvailableCrestInstant(context, awayTeamName).bitmap,
         key1 = awayTeamName
     ) {
         value = TeamCrestRepository.getOrFetchCrest(context, awayTeamName).bitmap
@@ -372,20 +372,19 @@ private fun ClosedPillPreview(
     font: FontFamily,
     modifier: Modifier = Modifier
 ) {
-    val isHighlight = match?.isGoalHighlightActive(nowMs) == true
-    val homeHl = isHighlight && match?.goalHighlightSide == EventSide.HOME
-    val awayHl = isHighlight && match?.goalHighlightSide == EventSide.AWAY
+    val activeAlert = match?.activeAlertAt(nowMs)
+    val isHighlight = activeAlert != null
+    val homeHl = activeAlert != null && activeAlert.side == EventSide.HOME
+    val awayHl = activeAlert != null &&
+        (activeAlert.side == EventSide.AWAY || activeAlert.side == EventSide.NEUTRAL)
+    val hlLabel = activeAlert?.label ?: "GOL!"
     val clockLabel = if (match != null) MatchClock.computeDisplay(match, nowMs).label else "74'"
     val homeCode = match?.homeCode ?: "INT"
     val awayCode = match?.awayCode ?: "MIL"
     val homeScore = match?.homeScore ?: 2
     val awayScore = match?.awayScore ?: 1
 
-    val hlColorHex = when {
-        awayHl -> match?.awayColorHex ?: "#22C55E"
-        homeHl -> match?.homeColorHex ?: "#22C55E"
-        else -> "#38BDF8"
-    }
+    val hlColorHex = activeAlert?.colorHex ?: "#38BDF8"
     val parsedHlColor = remember(hlColorHex) {
         runCatching { Color(android.graphics.Color.parseColor(hlColorHex)) }
             .getOrDefault(Color(0xFF38BDF8))
@@ -412,7 +411,7 @@ private fun ClosedPillPreview(
                 CrestImage(bitmap = homeCrest, size = 26.dp)
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = if (homeHl) "GOL! $homeScore" else homeScore.toString(),
+                    text = if (homeHl) "$hlLabel $homeScore" else homeScore.toString(),
                     fontFamily = font,
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 15.5.sp,
@@ -420,7 +419,7 @@ private fun ClosedPillPreview(
                 )
             } else {
                 Text(
-                    text = if (homeHl) "GOL! $homeScore" else "$homeCode $homeScore",
+                    text = if (homeHl) "$hlLabel $homeScore" else "$homeCode $homeScore",
                     fontFamily = font,
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 15.sp,
@@ -443,7 +442,7 @@ private fun ClosedPillPreview(
 
             if (rightNoCrestFallback) {
                 val rightText = if (awayHl) {
-                    "$awayScore GOL! • $clockLabel"
+                    "$awayScore $hlLabel • $clockLabel"
                 } else {
                     "$awayScore • $clockLabel"
                 }
@@ -456,7 +455,7 @@ private fun ClosedPillPreview(
                 )
             } else if (pillDisplayMode == PillDisplayMode.TEXT_TEAMS_AND_SCORE) {
                 Text(
-                    text = if (awayHl) "$awayScore GOL!" else "$awayScore $awayCode",
+                    text = if (awayHl) "$awayScore $hlLabel" else "$awayScore $awayCode",
                     fontFamily = font,
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 15.sp,
@@ -464,7 +463,7 @@ private fun ClosedPillPreview(
                 )
             } else {
                 Text(
-                    text = if (awayHl) "$awayScore GOL!" else awayScore.toString(),
+                    text = if (awayHl) "$awayScore $hlLabel" else awayScore.toString(),
                     fontFamily = font,
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 15.5.sp,
@@ -600,6 +599,12 @@ private fun ActiveMatchHeroCard(
             }
 
             // Center Scoreboard
+            val heroAlert = match.activeAlertAt(nowMs)
+            val heroAlertColor = remember(heroAlert?.colorHex) {
+                heroAlert?.colorHex?.let { hex ->
+                    runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrNull()
+                } ?: Color(0xFF4ADE80)
+            }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.padding(horizontal = 10.dp)
@@ -610,28 +615,30 @@ private fun ActiveMatchHeroCard(
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 36.sp,
                     letterSpacing = (-0.5).sp,
-                    color = if (match.isGoalHighlightActive(nowMs)) Color(0xFFFDE047) else Color.White
+                    color = if (heroAlert != null) heroAlertColor else Color.White
                 )
                 Spacer(Modifier.height(4.dp))
+                val badgeBg = if (heroAlert != null) heroAlertColor.copy(alpha = 0.28f) else Color(0xFF22C55E).copy(alpha = 0.18f)
+                val badgeBorder = if (heroAlert != null) heroAlertColor else Color(0xFF4ADE80)
+                val badgeText = if (heroAlert != null) {
+                    val prefix = if (heroAlert.type == MatchEventType.GOAL) "⚽ " else ""
+                    "$prefix${heroAlert.label} • ${clock.label}"
+                } else {
+                    clock.label
+                }
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(
-                            if (match.isGoalHighlightActive(nowMs)) {
-                                Color(0xFF22C55E).copy(alpha = 0.34f)
-                            } else {
-                                Color(0xFF22C55E).copy(alpha = 0.18f)
-                            }
-                        )
-                        .border(0.9.dp, Color(0xFF4ADE80), RoundedCornerShape(50))
+                        .background(badgeBg)
+                        .border(0.9.dp, badgeBorder, RoundedCornerShape(50))
                         .padding(horizontal = 12.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = if (match.isGoalHighlightActive(nowMs)) "GOL! • ${clock.label}" else clock.label,
+                        text = badgeText,
                         fontFamily = font,
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp,
-                        color = Color(0xFF86EFAC)
+                        color = if (heroAlert != null) Color.White else Color(0xFF86EFAC)
                     )
                 }
             }

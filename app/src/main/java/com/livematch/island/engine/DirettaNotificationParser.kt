@@ -40,12 +40,12 @@ object DirettaNotificationParser {
     )
 
     private val preMatchOrLineupRegex = Regex(
-        """\b(?:formazione\s+iniziale|formazioni|formazione\s+ufficiale|ufficiali|in\s+panchina|non\s+convocat[oi]|probabili|starting\s+xi|line[\s-]?up|on\s+the\s+bench|inizia\s+tra|sta\s+per\s+iniziare|starts\s+in|tra\s+poco|partita\s+in\s+programma|in\s+programma\s+ore|quote|pronostic[oi]|scommesse|bonus)\b""",
+        """\b(?:formazioni|formazione(?:\s+(?:iniziale|ufficiale))?|sono\s+disponibili|disponibili|ufficiali|in\s+panchina|non\s+convocat[oi]|probabili|starting\s+xi|line[\s-]?ups?|on\s+the\s+bench|inizia\s+tra|sta\s+per\s+iniziare|starts\s+in|tra\s+poco|partita\s+in\s+programma|in\s+programma\s+ore|quote|pronostic[oi]|scommesse|bonus)\b""",
         RegexOption.IGNORE_CASE
     )
 
     private val ratingOrAwardRegex = Regex(
-        """\b(?:voto|rating|valutazione)\s*\d+(?:[.,]\d+)?\b|\b(?:mvp|migliore\s+in\s+campo|man\s+of\s+the\s+match)\b""",
+        """\b(?:voto|rating|valutazione)(?:\s*\d+(?:[.,]\d+)?)?\b|\b(?:mvp|migliore\s+in\s+campo|man\s+of\s+the\s+match)\b""",
         RegexOption.IGNORE_CASE
     )
 
@@ -141,6 +141,13 @@ object DirettaNotificationParser {
             .filter { it.isNotBlank() }
             .distinct()
 
+        val fullNotificationText = (listOf(cleanTitle) + bodyCandidates + textLines)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        if (containsBlockedLineupOrPromo(fullNotificationText)) {
+            return NotificationParseReport(emptyList(), IGNORE_REASON_PREMATCH_OR_RATING)
+        }
+
         if (textLines.size >= 2) {
             val lineReports = textLines.map { line ->
                 parseSingleSegmentWithReason(
@@ -150,11 +157,11 @@ object DirettaNotificationParser {
                 )
             }
             val lineMatches = lineReports.mapNotNull { it.first }
-            if (lineMatches.size >= 2) {
+            if (lineMatches.isNotEmpty()) {
                 return NotificationParseReport(updates = lineMatches)
             }
             val reason = lineReports.firstNotNullOfOrNull { it.second }
-            if (lineMatches.isEmpty() && reason != null) {
+            if (reason != null) {
                 return NotificationParseReport(emptyList(), reason)
             }
         }
@@ -177,6 +184,13 @@ object DirettaNotificationParser {
         }
     }
 
+    private fun containsBlockedLineupOrPromo(rawText: String): Boolean {
+        if (rawText.isBlank()) return false
+        val normalized = NotificationTextExtractor.normalizeForKeywordFilter(rawText)
+        return preMatchOrLineupRegex.containsMatchIn(rawText) ||
+            preMatchOrLineupRegex.containsMatchIn(normalized)
+    }
+
     fun parseSingleSegment(
         header: String,
         body: String,
@@ -195,7 +209,7 @@ object DirettaNotificationParser {
         if (h.isBlank() && b.isBlank()) return null to null
 
         val allText = listOf(h, b).filter { it.isNotBlank() }.joinToString(" • ")
-        if (preMatchOrLineupRegex.containsMatchIn(allText)) {
+        if (containsBlockedLineupOrPromo(allText)) {
             return null to IGNORE_REASON_PREMATCH_OR_RATING
         }
 
@@ -776,6 +790,7 @@ object DirettaNotificationParser {
             MatchEventType.SECOND_HALF -> "Inizio 2° tempo"
             MatchEventType.EXTRA_TIME -> "Tempi supplementari"
             MatchEventType.PENALTIES -> "Calci di rigore"
+            MatchEventType.ADDED_TIME -> if (cleaned.length >= 2) cleaned else "Tempo di recupero"
             MatchEventType.FULLTIME -> "Risultato finale"
             MatchEventType.SCORE_UPDATE -> if (cleaned.length >= 2) cleaned else "Aggiornamento live"
         }
