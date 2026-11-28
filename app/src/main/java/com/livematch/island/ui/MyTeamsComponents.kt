@@ -340,6 +340,8 @@ fun MyTeamsBottomSheet(
 
             Spacer(Modifier.height(12.dp))
 
+            val showAllInSheet = !onlyFavs || favorites.isEmpty()
+
             // Mode toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -347,14 +349,14 @@ fun MyTeamsBottomSheet(
             ) {
                 FilterModePill(
                     label = "Tutte le partite",
-                    selected = !onlyFavs,
+                    selected = showAllInSheet,
                     font = font,
                     modifier = Modifier.weight(1f),
                     onClick = { AppPreferences.setOnlyFavoriteTeamsFilter(context, false) }
                 )
                 FilterModePill(
                     label = "Solo preferite (${favorites.size})",
-                    selected = onlyFavs,
+                    selected = !showAllInSheet,
                     font = font,
                     modifier = Modifier.weight(1f),
                     onClick = { AppPreferences.setOnlyFavoriteTeamsFilter(context, true) }

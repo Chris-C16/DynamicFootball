@@ -54,10 +54,15 @@ object MatchClock {
             )
             MatchPeriod.FIRST_HALF -> {
                 val elapsedMin = ((nowMs - match.anchorTimestampMs).coerceAtLeast(0L) / 60_000L).toInt()
+                val rawAddedAnchor = when {
+                    match.anchorAddedMinute > 0 -> match.anchorAddedMinute
+                    match.anchorMinute > 45 -> match.anchorMinute - 45
+                    else -> 0
+                }
                 val baseMin = match.anchorMinute.coerceIn(1, 45)
-                if (match.anchorAddedMinute > 0) {
-                    val cap = maxOf(match.anchorAddedMinute.coerceAtMost(8), MAX_LOCAL_FIRST_HALF_ADDED)
-                    val rawAdded = match.anchorAddedMinute + elapsedMin
+                if (rawAddedAnchor > 0) {
+                    val cap = maxOf(rawAddedAnchor.coerceAtMost(8), MAX_LOCAL_FIRST_HALF_ADDED)
+                    val rawAdded = rawAddedAnchor + elapsedMin
                     val added = rawAdded.coerceIn(1, cap)
                     ClockDisplay(
                         minute = 45,
@@ -94,10 +99,15 @@ object MatchClock {
             }
             MatchPeriod.SECOND_HALF -> {
                 val elapsedMin = ((nowMs - match.anchorTimestampMs).coerceAtLeast(0L) / 60_000L).toInt()
+                val rawAddedAnchor = when {
+                    match.anchorAddedMinute > 0 -> match.anchorAddedMinute
+                    match.anchorMinute > 90 -> match.anchorMinute - 90
+                    else -> 0
+                }
                 val baseMin = match.anchorMinute.coerceIn(46, 90)
-                if (match.anchorAddedMinute > 0) {
-                    val cap = maxOf(match.anchorAddedMinute.coerceAtMost(10), MAX_LOCAL_SECOND_HALF_ADDED)
-                    val rawAdded = match.anchorAddedMinute + elapsedMin
+                if (rawAddedAnchor > 0) {
+                    val cap = maxOf(rawAddedAnchor.coerceAtMost(15), MAX_LOCAL_SECOND_HALF_ADDED)
+                    val rawAdded = rawAddedAnchor + elapsedMin
                     val added = rawAdded.coerceIn(1, cap)
                     ClockDisplay(
                         minute = 90,
@@ -182,6 +192,16 @@ object MatchClock {
             MatchPeriod.HALF_TIME -> "HT"
             MatchPeriod.PENALTIES -> "RIG"
             MatchPeriod.FULL_TIME -> "FT"
+            MatchPeriod.FIRST_HALF -> when {
+                addedMinute > 0 -> "45+$addedMinute'"
+                minute > 45 -> "45+${minute - 45}'"
+                else -> "${minute.coerceAtLeast(1)}'"
+            }
+            MatchPeriod.SECOND_HALF -> when {
+                addedMinute > 0 -> "90+$addedMinute'"
+                minute > 90 -> "90+${minute - 90}'"
+                else -> "${minute.coerceAtLeast(46)}'"
+            }
             else -> if (addedMinute > 0) "$minute+$addedMinute'" else "${minute.coerceAtLeast(1)}'"
         }
     }

@@ -483,14 +483,27 @@ object MatchStateRepository {
         synchronized(lock) {
             val current = matchesMap[matchId] ?: return null
             val display = MatchClock.computeDisplay(current, nowMs)
-            val nextMin = (display.minute + deltaMinutes).coerceIn(1, 120)
+            val currentTotalMin = display.minute + display.addedMinute
+            val targetTotalMin = (currentTotalMin + deltaMinutes).coerceIn(1, 130)
             val nextPeriod = when {
                 current.period == MatchPeriod.HALF_TIME || current.period == MatchPeriod.PRE_MATCH -> MatchPeriod.FIRST_HALF
-                current.period == MatchPeriod.FIRST_HALF && nextMin >= 46 -> MatchPeriod.SECOND_HALF
-                current.period == MatchPeriod.SECOND_HALF && nextMin > 90 -> MatchPeriod.EXTRA_TIME
+                current.period == MatchPeriod.FIRST_HALF && targetTotalMin >= 46 -> MatchPeriod.SECOND_HALF
+                current.period == MatchPeriod.SECOND_HALF -> MatchPeriod.SECOND_HALF
                 else -> current.period
             }
-            val minuteLabel = MatchClock.formatMinuteLabel(nextMin, 0, nextPeriod)
+            val (nextAnchorMin, nextAnchorAdded) = when (nextPeriod) {
+                MatchPeriod.SECOND_HALF -> {
+                    if (targetTotalMin > 90) 90 to (targetTotalMin - 90) else targetTotalMin to 0
+                }
+                MatchPeriod.FIRST_HALF -> {
+                    if (targetTotalMin > 45) 45 to (targetTotalMin - 45) else targetTotalMin to 0
+                }
+                MatchPeriod.EXTRA_TIME -> {
+                    if (targetTotalMin > 120) 120 to (targetTotalMin - 120) else targetTotalMin to 0
+                }
+                else -> targetTotalMin to 0
+            }
+            val minuteLabel = MatchClock.formatMinuteLabel(nextAnchorMin, nextAnchorAdded, nextPeriod)
             val addedEvent = MatchEvent(
                 id = UUID.randomUUID().toString(),
                 type = MatchEventType.ADDED_TIME,
@@ -510,8 +523,8 @@ object MatchStateRepository {
             )
             val updated = current.copy(
                 period = nextPeriod,
-                anchorMinute = nextMin,
-                anchorAddedMinute = 0,
+                anchorMinute = nextAnchorMin,
+                anchorAddedMinute = nextAnchorAdded,
                 anchorTimestampMs = nowMs,
                 hasExplicitMinute = true,
                 timeline = (listOf(addedEvent) + current.timeline).take(MAX_TIMELINE_EVENTS),
@@ -898,13 +911,13 @@ object MatchStateRepository {
             MatchEventType.VAR_DISALLOWED -> PillEventAlert(
                 type = MatchEventType.VAR_DISALLOWED,
                 side = side,
-                label = "NO GOL",
+                label = "VAR",
                 colorHex = "#F97316",
                 untilMs = nowMs + 5000L
             )
             MatchEventType.ADDED_TIME -> PillEventAlert(
                 type = MatchEventType.ADDED_TIME,
-                side = side,
+                side = EventSide.NEUTRAL,
                 label = "+${addedMinutes.coerceAtLeast(1)}'",
                 colorHex = "#14B8A6",
                 untilMs = nowMs + 4000L
@@ -912,7 +925,7 @@ object MatchStateRepository {
             MatchEventType.FULLTIME -> PillEventAlert(
                 type = MatchEventType.FULLTIME,
                 side = EventSide.NEUTRAL,
-                label = "FINALE",
+                label = "FT",
                 colorHex = "#E2E8F0",
                 untilMs = nowMs + 6000L
             )

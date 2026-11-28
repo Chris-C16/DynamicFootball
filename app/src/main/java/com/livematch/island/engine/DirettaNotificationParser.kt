@@ -301,7 +301,7 @@ object DirettaNotificationParser {
         )
         val hasGoalKeyword = containsGoalKeyword(lower)
         val isVar = Regex("""\bvar\b""").containsMatchIn(lower)
-        val isVarDisallowed = scoreDecreased || isDisallowKeyword || (isVar && !hasGoalKeyword)
+        val isVarDisallowed = isDisallowKeyword || (isVar && !hasGoalKeyword) || (scoreDecreased && !isFullTime)
 
         val isDoubleYellow = containsAny(
             lower,
@@ -386,10 +386,10 @@ object DirettaNotificationParser {
             eventType == MatchEventType.PENALTIES || isPenalties -> MatchPeriod.PENALTIES
             eventType == MatchEventType.HALFTIME || isHalfTime -> MatchPeriod.HALF_TIME
             eventType == MatchEventType.SECOND_HALF || isSecondHalf -> MatchPeriod.SECOND_HALF
-            isExtraTime || (minute != null && minute > 90 && addedMinute == 0) -> MatchPeriod.EXTRA_TIME
+            isExtraTime || (minute != null && (minute > 100 || (minute > 90 && prevMatch?.period == MatchPeriod.EXTRA_TIME)) && addedMinute == 0) -> MatchPeriod.EXTRA_TIME
             eventType == MatchEventType.KICKOFF -> MatchPeriod.FIRST_HALF
             minute != null && minute >= 46 && addedMinute == 0 -> {
-                if (prevMatch?.period == MatchPeriod.EXTRA_TIME || minute > 90) {
+                if (prevMatch?.period == MatchPeriod.EXTRA_TIME || minute > 100) {
                     MatchPeriod.EXTRA_TIME
                 } else {
                     MatchPeriod.SECOND_HALF

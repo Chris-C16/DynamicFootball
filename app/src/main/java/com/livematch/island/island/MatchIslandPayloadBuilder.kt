@@ -4,6 +4,7 @@ import com.livematch.island.PillDisplayMode
 import com.livematch.island.engine.MatchClock
 import com.livematch.island.model.EventSide
 import com.livematch.island.model.LiveMatch
+import com.livematch.island.model.PillEventAlert
 import org.json.JSONObject
 
 data class IslandPayloadResult(
@@ -34,6 +35,51 @@ object MatchIslandPayloadBuilder {
     const val PIC_SMALL_KEY = "miui.focus.pic_small"
     const val PIC_BLANK_KEY = "miui.focus.pic_blank"
 
+    internal data class PillMirrorText(
+        val leftTitle: String,
+        val rightTitle: String,
+        val homeHighlighted: Boolean,
+        val awayHighlighted: Boolean
+    )
+
+    internal fun buildSymmetricalMirrorText(
+        match: LiveMatch,
+        activeAlert: PillEventAlert?,
+        minuteText: String,
+        rightSideNoCrestFallback: Boolean,
+        pillDisplayMode: PillDisplayMode
+    ): PillMirrorText {
+        val label = activeAlert?.label?.takeIf { it.isNotBlank() }
+        val homeHl = activeAlert != null && label != null &&
+            (activeAlert.side == EventSide.HOME || activeAlert.side == EventSide.NEUTRAL)
+        val awayHl = activeAlert != null && label != null &&
+            (activeAlert.side == EventSide.AWAY || activeAlert.side == EventSide.NEUTRAL)
+
+        // Specchiatura simmetrica attorno alla fotocamera:
+        // Sinistra (Casa): [StemmaCasa] + "$label $homeScore" verso la fotocamera
+        // Destra (Ospite): "$awayScore $label" verso la fotocamera + [StemmaOspite]
+        val leftTitle = when {
+            homeHl -> "$label ${match.homeScore}"
+            pillDisplayMode == PillDisplayMode.TEXT_TEAMS_AND_SCORE -> "${match.homeCode} ${match.homeScore}"
+            else -> match.homeScore.toString()
+        }
+
+        val rightTitle = when {
+            rightSideNoCrestFallback && awayHl -> "${match.awayScore} $label • $minuteText"
+            rightSideNoCrestFallback -> "${match.awayScore} • $minuteText"
+            awayHl -> "${match.awayScore} $label"
+            pillDisplayMode == PillDisplayMode.TEXT_TEAMS_AND_SCORE -> "${match.awayScore} ${match.awayCode}"
+            else -> match.awayScore.toString()
+        }
+
+        return PillMirrorText(
+            leftTitle = leftTitle,
+            rightTitle = rightTitle,
+            homeHighlighted = homeHl,
+            awayHighlighted = awayHl
+        )
+    }
+
     fun buildPayload(
         match: LiveMatch,
         nowMs: Long,
@@ -46,9 +92,15 @@ object MatchIslandPayloadBuilder {
         val minuteText = clock.label
 
         val activeAlert = match.activeAlertAt(nowMs)
-        val homeHighlight = activeAlert != null && activeAlert.side == EventSide.HOME
-        val awayHighlight = activeAlert != null &&
-            (activeAlert.side == EventSide.AWAY || activeAlert.side == EventSide.NEUTRAL)
+        val mirror = buildSymmetricalMirrorText(
+            match = match,
+            activeAlert = activeAlert,
+            minuteText = minuteText,
+            rightSideNoCrestFallback = rightSideNoCrestFallback,
+            pillDisplayMode = pillDisplayMode
+        )
+        val homeHighlight = mirror.homeHighlighted
+        val awayHighlight = mirror.awayHighlighted
 
         // Mai aprire banner esterni full card: effetti e testo restano dentro la mini-pillola attorno alla fotocamera
         val islandFirstFloat = false
@@ -59,29 +111,12 @@ object MatchIslandPayloadBuilder {
             else -> match.homeColorHex
         }
 
-        val leftTitle = when (pillDisplayMode) {
-            PillDisplayMode.CRESTS_AND_SCORE -> {
-                if (homeHighlight) "${activeAlert!!.label} ${match.homeScore}" else match.homeScore.toString()
-            }
-            PillDisplayMode.TEXT_TEAMS_AND_SCORE -> {
-                if (homeHighlight) "${activeAlert!!.label} ${match.homeScore}" else "${match.homeCode} ${match.homeScore}"
-            }
-        }
-
-        val rightTitle = when {
-            rightSideNoCrestFallback && awayHighlight -> "${match.awayScore} ${activeAlert!!.label} • $minuteText"
-            rightSideNoCrestFallback -> "${match.awayScore} • $minuteText"
-            pillDisplayMode == PillDisplayMode.CRESTS_AND_SCORE -> {
-                if (awayHighlight) "${match.awayScore} ${activeAlert!!.label}" else match.awayScore.toString()
-            }
-            else -> {
-                if (awayHighlight) "${match.awayScore} ${activeAlert!!.label}" else "${match.awayScore} ${match.awayCode}"
-            }
-        }
+        val leftTitle = mirror.leftTitle
+        val rightTitle = mirror.rightTitle
 
         val smallIslandPicKey = when {
-            awayHighlight && activeAlert?.side == EventSide.AWAY -> PIC_AWAY_KEY
-            homeHighlight -> PIC_HOME_KEY
+            activeAlert?.side == EventSide.AWAY -> PIC_AWAY_KEY
+            activeAlert?.side == EventSide.HOME -> PIC_HOME_KEY
             else -> PIC_SMALL_KEY
         }
 

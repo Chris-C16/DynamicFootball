@@ -27,6 +27,18 @@ object MatchSimulator {
     private const val SECONDARY_HOME = "Real Madrid"
     private const val SECONDARY_AWAY = "Barcellona"
 
+    @Volatile
+    private var nextYellowHome = true
+
+    @Volatile
+    private var nextRedHome = false
+
+    @Volatile
+    private var nextSubHome = true
+
+    @Volatile
+    private var nextVarStep = 0
+
     fun simulateKickoff(context: Context, scope: CoroutineScope, config: SimulatorConfig = SimulatorConfig()) {
         simulateNotification(
             context = context,
@@ -76,12 +88,20 @@ object MatchSimulator {
         val h = current?.homeScore ?: 1
         val a = current?.awayScore ?: 0
         val min = currentMinuteOr(current, 42)
+        val isHome = nextYellowHome
+        nextYellowHome = !isHome
+        val body = if (isHome) {
+            "🟨 $min' Ammonizione Barella ($home)"
+        } else {
+            "🟨 $min' Ammonizione Tomori ($away)"
+        }
         simulateNotification(
             context = context,
             scope = scope,
             config = config.copy(homeTeam = home, awayTeam = away),
             title = "$home $h - $a $away",
-            body = "🟨 $min' Ammonizione Barella ($home)"
+            body = body,
+            sideTag = if (isHome) "CASA" else "OSPITE"
         )
     }
 
@@ -92,12 +112,20 @@ object MatchSimulator {
         val h = current?.homeScore ?: 1
         val a = current?.awayScore ?: 0
         val min = currentMinuteOr(current, 52)
+        val isHome = nextRedHome
+        nextRedHome = !isHome
+        val body = if (isHome) {
+            "🟥 $min' Espulsione Bastoni ($home)"
+        } else {
+            "🟥 $min' Espulsione Theo Hernandez ($away)"
+        }
         simulateNotification(
             context = context,
             scope = scope,
             config = config.copy(homeTeam = home, awayTeam = away),
             title = "$home $h - $a $away",
-            body = "🟥 $min' Espulsione Theo Hernandez ($away)"
+            body = body,
+            sideTag = if (isHome) "CASA" else "OSPITE"
         )
     }
 
@@ -108,12 +136,20 @@ object MatchSimulator {
         val h = current?.homeScore ?: 1
         val a = current?.awayScore ?: 1
         val min = currentMinuteOr(current, 64)
+        val isHome = nextSubHome
+        nextSubHome = !isHome
+        val body = if (isHome) {
+            "🔄 $min' Sostituzione Frattesi per Mkhitaryan ($home)"
+        } else {
+            "🔄 $min' Sostituzione Pulisic per Chukwueze ($away)"
+        }
         simulateNotification(
             context = context,
             scope = scope,
             config = config.copy(homeTeam = home, awayTeam = away),
             title = "$home $h - $a $away",
-            body = "🔄 $min' Sostituzione Frattesi per Mkhitaryan ($home)"
+            body = body,
+            sideTag = if (isHome) "CASA" else "OSPITE"
         )
     }
 
@@ -123,20 +159,32 @@ object MatchSimulator {
         val away = current?.awayTeam ?: config.awayTeam
         val h = current?.homeScore ?: 1
         val a = current?.awayScore ?: 0
-        val (newH, newA) = when {
-            h > 0 && (current?.lastGoalSide?.name == "HOME" || a == 0) -> (h - 1) to a
-            a > 0 -> h to (a - 1)
-            else -> h to a
+        val step = nextVarStep % 3
+        nextVarStep = (step + 1) % 3
+        val (newH, newA, body, sideTag) = when (step) {
+            0 -> {
+                val adjH = if (h > 0 && a == 0) h - 1 else if (h > 0 && current?.lastGoalSide?.name == "HOME") h - 1 else h
+                Quadruple(adjH, a, "❌ ${currentMinuteOr(current, 76)}' Gol annullato VAR ($home)", "CASA")
+            }
+            1 -> {
+                val adjA = if (a > 0) a - 1 else a
+                Quadruple(h, adjA, "❌ ${currentMinuteOr(current, 76)}' Gol annullato VAR ($away)", "OSPITE")
+            }
+            else -> {
+                Quadruple(h, a, "❌ ${currentMinuteOr(current, 76)}' Gol annullato (VAR)", "NEUTRAL")
+            }
         }
-        val min = currentMinuteOr(current, 76)
         simulateNotification(
             context = context,
             scope = scope,
             config = config.copy(homeTeam = home, awayTeam = away),
             title = "$home $newH - $newA $away",
-            body = "❌ $min' Gol annullato (VAR)"
+            body = body,
+            sideTag = sideTag
         )
     }
+
+    private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     fun simulateAdvanceMinutes(
         context: Context,
@@ -233,7 +281,8 @@ object MatchSimulator {
         scope: CoroutineScope,
         config: SimulatorConfig,
         title: String,
-        body: String
+        body: String,
+        sideTag: String = ""
     ) {
         val appCtx = context.applicationContext
         AppPreferences.init(appCtx)
@@ -248,16 +297,17 @@ object MatchSimulator {
             existingMatches = demoMatches
         )
         val outcome = parsed.joinToString(" | ") { u ->
-            "${u.eventType.name} ${u.homeTeam} ${u.homeScore}-${u.awayScore} ${u.awayTeam} (${u.scorerOrDetail})"
+            "${u.eventType.name} [${u.eventSide.name}] ${u.homeTeam} ${u.homeScore}-${u.awayScore} ${u.awayTeam} (${u.scorerOrDetail})"
         }.ifBlank { "Simulazione non valida" }
 
+        val sideInfo = sideTag.takeIf { it.isNotBlank() }?.let { " [$it]" }.orEmpty()
         MatchStateRepository.recordRawNotificationLog(
             RawNotificationLogEntry(
                 timestampMs = nowMs,
                 packageName = "eu.livesport.Diretta_com (Simulatore)",
                 title = title,
                 text = body,
-                details = "Simulatore: ${config.competitionName} ${config.matchdayOrRound}",
+                details = "Simulatore: ${config.competitionName} ${config.matchdayOrRound}$sideInfo",
                 parseOutcome = outcome
             )
         )

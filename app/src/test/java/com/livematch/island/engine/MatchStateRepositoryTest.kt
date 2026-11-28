@@ -348,12 +348,23 @@ class MatchStateRepositoryTest {
             existingMatches = MatchStateRepository.getSnapshotMatches()
         ).first()
         val varRes = MatchStateRepository.ingestParsedUpdate(varOff, nowMs = t0 + 4000L, isDemo = true)
-        assertEquals("NO GOL", varRes.match.activeAlertAt(t0 + 4500L)?.label)
+        assertEquals("VAR", varRes.match.activeAlertAt(t0 + 4500L)?.label)
         assertEquals("#F97316", varRes.match.activeAlertAt(t0 + 4500L)?.colorHex)
 
         val advanced = MatchStateRepository.advanceMatchClockForSimulation(res0.match.id, 5, nowMs = t0 + 5000L)
         assertEquals("+5'", advanced?.activeAlertAt(t0 + 5500L)?.label)
         assertEquals("#14B8A6", advanced?.activeAlertAt(t0 + 5500L)?.colorHex)
+
+        // Advancing second half from 86' by +5 min produces 90+1' in SECOND_HALF (never 91')
+        val secondHalf86 = DirettaNotificationParser.parseNotification(
+            title = "Inter 0 - 0 Milan",
+            text = "86' Passaggio",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).first()
+        MatchStateRepository.ingestParsedUpdate(secondHalf86, nowMs = t0 + 5600L, isDemo = true)
+        val advStoppage = MatchStateRepository.advanceMatchClockForSimulation(res0.match.id, 5, nowMs = t0 + 5700L)
+        assertEquals(MatchPeriod.SECOND_HALF, advStoppage?.period)
+        assertEquals("90+1'", MatchClock.computeDisplay(advStoppage!!, t0 + 5700L).label)
 
         val ft = DirettaNotificationParser.parseNotification(
             title = "Inter 0 - 0 Milan",
@@ -361,7 +372,7 @@ class MatchStateRepositoryTest {
             existingMatches = MatchStateRepository.getSnapshotMatches()
         ).first()
         val ftRes = MatchStateRepository.ingestParsedUpdate(ft, nowMs = t0 + 6000L, isDemo = true)
-        assertEquals("FINALE", ftRes.match.activeAlertAt(t0 + 6500L)?.label)
+        assertEquals("FT", ftRes.match.activeAlertAt(t0 + 6500L)?.label)
         assertEquals("#E2E8F0", ftRes.match.activeAlertAt(t0 + 6500L)?.colorHex)
 
         MatchStateRepository.clearGoalHighlight(res0.match.id)

@@ -234,7 +234,7 @@ class HyperIslandPayloadBuilderTest {
     }
 
     @Test
-    fun `renders PillEventAlert highlightColor, showHighlightColor, enableFloat and label for all 7 events and auto-reverts`() {
+    fun `renders symmetrical PillEventAlert mirroring for all 7 events on HOME, AWAY and NEUTRAL sides`() {
         val now = 2_000_000L
         data class AlertSpec(
             val type: MatchEventType,
@@ -244,13 +244,20 @@ class HyperIslandPayloadBuilderTest {
         )
         val specs = listOf(
             AlertSpec(MatchEventType.GOAL, EventSide.HOME, "GOL!", "#1D4ED8"),
+            AlertSpec(MatchEventType.GOAL, EventSide.AWAY, "GOL!", "#DC2626"),
+            AlertSpec(MatchEventType.YELLOW_CARD, EventSide.HOME, "GIALLO", "#FACC15"),
             AlertSpec(MatchEventType.YELLOW_CARD, EventSide.AWAY, "GIALLO", "#FACC15"),
             AlertSpec(MatchEventType.RED_CARD, EventSide.HOME, "ROSSO", "#EF4444"),
+            AlertSpec(MatchEventType.RED_CARD, EventSide.AWAY, "ROSSO", "#EF4444"),
+            AlertSpec(MatchEventType.DOUBLE_YELLOW, EventSide.HOME, "ROSSO", "#EF4444"),
             AlertSpec(MatchEventType.DOUBLE_YELLOW, EventSide.AWAY, "ROSSO", "#EF4444"),
             AlertSpec(MatchEventType.SUBSTITUTION, EventSide.HOME, "CAMBIO", "#38BDF8"),
-            AlertSpec(MatchEventType.VAR_DISALLOWED, EventSide.AWAY, "NO GOL", "#F97316"),
+            AlertSpec(MatchEventType.SUBSTITUTION, EventSide.AWAY, "CAMBIO", "#38BDF8"),
+            AlertSpec(MatchEventType.VAR_DISALLOWED, EventSide.HOME, "VAR", "#F97316"),
+            AlertSpec(MatchEventType.VAR_DISALLOWED, EventSide.AWAY, "VAR", "#F97316"),
+            AlertSpec(MatchEventType.VAR_DISALLOWED, EventSide.NEUTRAL, "VAR", "#F97316"),
             AlertSpec(MatchEventType.ADDED_TIME, EventSide.NEUTRAL, "+5'", "#14B8A6"),
-            AlertSpec(MatchEventType.FULLTIME, EventSide.NEUTRAL, "FINALE", "#E2E8F0")
+            AlertSpec(MatchEventType.FULLTIME, EventSide.NEUTRAL, "FT", "#E2E8F0")
         )
 
         specs.forEach { spec ->
@@ -270,7 +277,7 @@ class HyperIslandPayloadBuilderTest {
                 pillDisplayMode = PillDisplayMode.CRESTS_AND_SCORE
             )
             val paramV2 = JSONObject(activePayload.jsonString).getJSONObject("param_v2")
-            assertTrue("enableFloat should be true during ${spec.type}", paramV2.getBoolean("enableFloat"))
+            assertTrue("enableFloat should be true during ${spec.type} (${spec.side})", paramV2.getBoolean("enableFloat"))
             assertFalse("islandFirstFloat must stay false for ${spec.type}", paramV2.getBoolean("islandFirstFloat"))
 
             val paramIsland = paramV2.getJSONObject("param_island")
@@ -281,14 +288,25 @@ class HyperIslandPayloadBuilderTest {
             val leftText = bigArea.getJSONObject("imageTextInfoLeft").getJSONObject("textInfo")
             val rightText = bigArea.getJSONObject("imageTextInfoRight").getJSONObject("textInfo")
 
-            if (spec.side == EventSide.HOME) {
-                assertTrue(leftText.getString("title").contains(spec.label))
-                assertTrue(leftText.getBoolean("showHighlightColor"))
-                assertFalse(rightText.getBoolean("showHighlightColor"))
-            } else {
-                assertTrue(rightText.getString("title").contains(spec.label))
-                assertTrue(rightText.getBoolean("showHighlightColor"))
-                assertFalse(leftText.getBoolean("showHighlightColor"))
+            when (spec.side) {
+                EventSide.HOME -> {
+                    assertEquals("${spec.label} 2", leftText.getString("title"))
+                    assertEquals("1", rightText.getString("title"))
+                    assertTrue(leftText.getBoolean("showHighlightColor"))
+                    assertFalse(rightText.getBoolean("showHighlightColor"))
+                }
+                EventSide.AWAY -> {
+                    assertEquals("2", leftText.getString("title"))
+                    assertEquals("1 ${spec.label}", rightText.getString("title"))
+                    assertFalse(leftText.getBoolean("showHighlightColor"))
+                    assertTrue(rightText.getBoolean("showHighlightColor"))
+                }
+                EventSide.NEUTRAL -> {
+                    assertEquals("${spec.label} 2", leftText.getString("title"))
+                    assertEquals("1 ${spec.label}", rightText.getString("title"))
+                    assertTrue(leftText.getBoolean("showHighlightColor"))
+                    assertTrue(rightText.getBoolean("showHighlightColor"))
+                }
             }
 
             // Expired alert auto-reverts to clean score without float

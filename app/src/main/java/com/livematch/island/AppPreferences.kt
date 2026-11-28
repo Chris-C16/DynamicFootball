@@ -189,6 +189,10 @@ object AppPreferences {
 
     private fun saveFavoritesLocked(list: List<String>) {
         favoriteTeams.value = list
+        if (list.isEmpty()) {
+            onlyFavoriteTeamsFilter.value = false
+            prefs?.edit()?.putBoolean(KEY_ONLY_FAVORITES_FILTER, false)?.apply()
+        }
         val arr = JSONArray()
         list.forEach { arr.put(it) }
         prefs?.edit()?.putString(KEY_FAVORITE_TEAMS_JSON, arr.toString())?.apply()

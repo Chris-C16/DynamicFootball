@@ -399,7 +399,7 @@ class MatchIslandNotifier(context: Context) {
             .setColorized(false)
             .setShowWhen(false)
             .setOngoing(true)
-            .setOnlyAlertOnce(true)
+            .setOnlyAlertOnce(activeAlert == null)
             .setCategory(Notification.CATEGORY_SERVICE)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setContentIntent(openAppPending)

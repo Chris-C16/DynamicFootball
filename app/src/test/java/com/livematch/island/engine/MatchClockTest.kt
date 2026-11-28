@@ -97,4 +97,14 @@ class MatchClockTest {
         assertEquals(7, stalledSecondHalf.addedMinute)
         assertFalse(stalledSecondHalf.isTicking)
     }
+
+    @Test
+    fun `never displays 91 in second half regular stoppage time and formats 90+X cleanly`() {
+        val t0 = 5_000_000L
+        val m91 = baseMatch(MatchPeriod.SECOND_HALF, anchorMinute = 91, addedMinute = 0, anchorTimestampMs = t0)
+        assertEquals("90+1'", MatchClock.computeDisplay(m91, t0).label)
+        assertEquals("90+1'", MatchClock.formatMinuteLabel(91, 0, MatchPeriod.SECOND_HALF))
+        assertEquals("90+4'", MatchClock.formatMinuteLabel(94, 0, MatchPeriod.SECOND_HALF))
+        assertEquals("45+2'", MatchClock.formatMinuteLabel(47, 0, MatchPeriod.FIRST_HALF))
+    }
 }

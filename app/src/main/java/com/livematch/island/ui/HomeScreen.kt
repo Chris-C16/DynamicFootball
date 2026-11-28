@@ -374,7 +374,8 @@ private fun ClosedPillPreview(
 ) {
     val activeAlert = match?.activeAlertAt(nowMs)
     val isHighlight = activeAlert != null
-    val homeHl = activeAlert != null && activeAlert.side == EventSide.HOME
+    val homeHl = activeAlert != null &&
+        (activeAlert.side == EventSide.HOME || activeAlert.side == EventSide.NEUTRAL)
     val awayHl = activeAlert != null &&
         (activeAlert.side == EventSide.AWAY || activeAlert.side == EventSide.NEUTRAL)
     val hlLabel = activeAlert?.label ?: "GOL!"
