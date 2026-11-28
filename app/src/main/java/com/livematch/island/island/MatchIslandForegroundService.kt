@@ -1,5 +1,7 @@
 package com.livematch.island.island
 
+import android.app.AlarmManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -11,12 +13,12 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.livematch.island.AppPreferences
 import com.livematch.island.crests.TeamCrestRepository
 import com.livematch.island.engine.MatchClock
 import com.livematch.island.engine.MatchStateRepository
-import com.livematch.island.model.MatchPeriod
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,9 +31,11 @@ class MatchIslandForegroundService : Service() {
     companion object {
         const val ACTION_SYNC = "com.livematch.island.service.ACTION_SYNC"
         const val ACTION_STOP = "com.livematch.island.service.ACTION_STOP"
+        const val ACTION_CLEANUP = "com.livematch.island.service.ACTION_CLEANUP"
         const val EXTRA_FORCE_FLOAT = "extra_force_float"
         const val EXTRA_CRITICAL_EVENT = "extra_critical_event"
         const val EXTRA_FORCE_NOTIFY = "extra_force_notify"
+        private const val CLEANUP_ALARM_REQUEST_CODE = 4201
 
         fun syncNow(
             context: Context,
@@ -40,6 +44,8 @@ class MatchIslandForegroundService : Service() {
             forceNotify: Boolean = false
         ) {
             val appCtx = context.applicationContext
+            val now = System.currentTimeMillis()
+            MatchStateRepository.cleanupExpiredMatches(now)
             val matches = MatchStateRepository.getSnapshotMatches()
             if (matches.isEmpty()) {
                 val stopIntent = Intent(appCtx, MatchIslandForegroundService::class.java).apply {
@@ -67,6 +73,7 @@ class MatchIslandForegroundService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var notifier: MatchIslandNotifier
     private var powerManager: PowerManager? = null
+    private var alarmManager: AlarmManager? = null
     private var syncJob: Job? = null
     private var isForegroundActive = false
     private var isScreenReceiverRegistered = false
@@ -74,7 +81,7 @@ class MatchIslandForegroundService : Service() {
     private val screenOnReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
-                Intent.ACTION_SCREEN_ON -> {
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     performSync(forceFloat = false, isCriticalEvent = true, forceNotify = true)
                     scheduleNextMinuteTick()
                 }
@@ -99,20 +106,8 @@ class MatchIslandForegroundService : Service() {
         performSync(forceFloat = false, isCriticalEvent = false, forceNotify = true)
     }
 
-    private val fullTimeCleanupRunnable = Runnable {
-        val now = System.currentTimeMillis()
-        val expired = MatchStateRepository.cleanupExpiredFullTimeMatches(now)
-        if (expired.isNotEmpty()) {
-            val remaining = MatchStateRepository.getSnapshotMatches()
-            if (remaining.isEmpty()) {
-                stopIslandAndSelf()
-            } else {
-                performSync(forceFloat = false, isCriticalEvent = true, forceNotify = true)
-                scheduleFullTimeCleanup()
-            }
-        } else {
-            scheduleFullTimeCleanup()
-        }
+    private val cleanupRunnable = Runnable {
+        runCleanupCheck()
     }
 
     override fun onCreate() {
@@ -121,6 +116,7 @@ class MatchIslandForegroundService : Service() {
         MatchStateRepository.init(this)
         notifier = MatchIslandNotifier(this)
         powerManager = getSystemService(PowerManager::class.java)
+        alarmManager = getSystemService(AlarmManager::class.java)
         registerScreenReceiver()
     }
 
@@ -131,6 +127,10 @@ class MatchIslandForegroundService : Service() {
             ACTION_STOP -> {
                 stopIslandAndSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_CLEANUP -> {
+                runCleanupCheck()
+                return if (MatchStateRepository.getSnapshotMatches().isEmpty()) START_NOT_STICKY else START_STICKY
             }
             else -> {
                 val forceFloat = intent?.getBooleanExtra(EXTRA_FORCE_FLOAT, false) ?: false
@@ -150,6 +150,7 @@ class MatchIslandForegroundService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        cancelCleanupAlarm()
         if (isScreenReceiverRegistered) {
             runCatching { unregisterReceiver(screenOnReceiver) }
             isScreenReceiverRegistered = false
@@ -180,6 +181,7 @@ class MatchIslandForegroundService : Service() {
         if (isScreenReceiverRegistered) return
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_SCREEN_OFF)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -199,13 +201,28 @@ class MatchIslandForegroundService : Service() {
         }
     }
 
+    private fun runCleanupCheck() {
+        val now = System.currentTimeMillis()
+        val expired = MatchStateRepository.cleanupExpiredMatches(now)
+        val remaining = MatchStateRepository.getSnapshotMatches()
+        if (remaining.isEmpty()) {
+            stopIslandAndSelf()
+            return
+        }
+        if (expired.isNotEmpty()) {
+            performSync(forceFloat = false, isCriticalEvent = true, forceNotify = true)
+        } else {
+            scheduleNextCleanup(now)
+        }
+    }
+
     private fun performSync(
         forceFloat: Boolean,
         isCriticalEvent: Boolean,
         forceNotify: Boolean
     ) {
         val now = System.currentTimeMillis()
-        MatchStateRepository.cleanupExpiredFullTimeMatches(now)
+        MatchStateRepository.cleanupExpiredMatches(now)
 
         val allMatches = MatchStateRepository.getSnapshotMatches()
         val active = MatchStateRepository.getActiveMatch()
@@ -215,6 +232,7 @@ class MatchIslandForegroundService : Service() {
         }
 
         if (!isScreenInteractive() && !isCriticalEvent && !forceNotify) {
+            scheduleNextCleanup(now)
             return
         }
 
@@ -243,7 +261,7 @@ class MatchIslandForegroundService : Service() {
 
             scheduleHighlightResetIfNeeded(refreshedActive, ts)
             scheduleNextMinuteTick()
-            scheduleFullTimeCleanup()
+            scheduleNextCleanup(ts)
         }
     }
 
@@ -268,21 +286,57 @@ class MatchIslandForegroundService : Service() {
         handler.postDelayed(minuteTickRunnable, delayMs)
     }
 
-    private fun scheduleFullTimeCleanup() {
-        handler.removeCallbacks(fullTimeCleanupRunnable)
-        val matches = MatchStateRepository.getSnapshotMatches()
-        val now = System.currentTimeMillis()
-        val earliestExpiryDelay = matches
-            .filter { it.period == MatchPeriod.FULL_TIME && it.fullTimeReachedAtMs != null }
-            .minOfOrNull { (it.fullTimeReachedAtMs!! + MatchStateRepository.FULL_TIME_RETENTION_MS) - now }
+    private fun scheduleNextCleanup(nowMs: Long = System.currentTimeMillis()) {
+        handler.removeCallbacks(cleanupRunnable)
+        cancelCleanupAlarm()
 
-        if (earliestExpiryDelay != null) {
-            handler.postDelayed(fullTimeCleanupRunnable, earliestExpiryDelay.coerceAtLeast(1000L))
+        val nextTargetMs = MatchStateRepository.nextCleanupTimestampMs(nowMs) ?: return
+        val delayMs = (nextTargetMs - nowMs).coerceAtLeast(1000L)
+
+        handler.postDelayed(cleanupRunnable, delayMs)
+
+        // Allarme Doze-safe (funziona anche a schermo spento in background su HyperOS/Android 16)
+        val triggerElapsedMs = SystemClock.elapsedRealtime() + delayMs
+        runCatching {
+            alarmManager?.setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                triggerElapsedMs,
+                buildCleanupAlarmIntent()
+            )
+        }
+    }
+
+    private fun buildCleanupAlarmIntent(): PendingIntent {
+        val intent = Intent(this, MatchIslandForegroundService::class.java).apply {
+            action = ACTION_CLEANUP
+        }
+        return PendingIntent.getForegroundService(
+            this,
+            CLEANUP_ALARM_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun cancelCleanupAlarm() {
+        val intent = Intent(this, MatchIslandForegroundService::class.java).apply {
+            action = ACTION_CLEANUP
+        }
+        val existing = PendingIntent.getForegroundService(
+            this,
+            CLEANUP_ALARM_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (existing != null) {
+            runCatching { alarmManager?.cancel(existing) }
+            runCatching { existing.cancel() }
         }
     }
 
     private fun stopIslandAndSelf() {
         handler.removeCallbacksAndMessages(null)
+        cancelCleanupAlarm()
         notifier.cancelIslandNotification()
         if (isForegroundActive) {
             stopForeground(STOP_FOREGROUND_REMOVE)

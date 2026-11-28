@@ -22,7 +22,7 @@ data class CachedTeamCrest(
 
 object TeamCrestRepository {
 
-    private const val DISK_CACHE_DIR = "team_crests_v1"
+    private const val DISK_CACHE_DIR = "team_crests_v2"
     private const val CONNECT_TIMEOUT_MS = 5000
     private const val READ_TIMEOUT_MS = 6000
 

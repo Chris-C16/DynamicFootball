@@ -335,13 +335,12 @@ class DirettaNotificationParserTest {
         )
         assertTrue(promo.isEmpty())
 
-        val scheduleTime = DirettaNotificationParser.parseNotification(
+        val scheduleTime = DirettaNotificationParser.parseNotificationWithReport(
             title = "Inter - Milan",
             text = "Partita in programma ore 20:45"
         )
-        assertNotNull(scheduleTime.firstOrNull())
-        assertEquals(0, scheduleTime.first().homeScore)
-        assertEquals(0, scheduleTime.first().awayScore)
+        assertTrue(scheduleTime.updates.isEmpty())
+        assertEquals(DirettaNotificationParser.IGNORE_REASON_PREMATCH_OR_RATING, scheduleTime.ignoreReason)
     }
 
     @Test
@@ -384,5 +383,101 @@ class DirettaNotificationParserTest {
         assertFalse(mixedGoal.scorerOrDetail.contains("Ammonit", ignoreCase = true))
         assertFalse(mixedGoal.scorerOrDetail.contains("Barella", ignoreCase = true))
         assertEquals("Gol Napoli", mixedGoal.scorerOrDetail)
+    }
+
+    @Test
+    fun `ignores Caso A lineup pre-match notification and does not start match at 1`() {
+        val report = DirettaNotificationParser.parseNotificationWithReport(
+            title = "Columbus Crew - Inter Miami",
+            text = "★ Messi L. è nella formazione iniziale"
+        )
+        assertTrue(report.updates.isEmpty())
+        assertEquals(DirettaNotificationParser.IGNORE_REASON_PREMATCH_OR_RATING, report.ignoreReason)
+
+        val betPromo = DirettaNotificationParser.parseNotification(
+            title = "Inter - Milan",
+            text = "Inizia tra 20 min • Quote e formazioni ufficiali"
+        )
+        assertTrue(betPromo.isEmpty())
+
+        val teamsOnly = DirettaNotificationParser.parseNotification(
+            title = "Columbus Crew - Inter Miami",
+            text = ""
+        )
+        assertTrue(teamsOnly.isEmpty())
+    }
+
+    @Test
+    fun `ignores Caso B pure rating MVP notifications even with score`() {
+        val tracked = existingMatch(home = "Ajax", away = "Thun", homeScore = 4, awayScore = 0)
+        val report = DirettaNotificationParser.parseNotificationWithReport(
+            title = "Ajax - Thun 4 - 0",
+            text = "Voto 7.9 ★ ter Stegen M.",
+            existingMatches = listOf(tracked)
+        )
+        assertTrue(report.updates.isEmpty())
+        assertEquals(DirettaNotificationParser.IGNORE_REASON_PREMATCH_OR_RATING, report.ignoreReason)
+
+        val mvp = DirettaNotificationParser.parseNotification(
+            title = "Ajax - Thun 4 - 0",
+            text = "Migliore in campo: Brobbey"
+        )
+        assertTrue(mvp.isEmpty())
+    }
+
+    @Test
+    fun `Caso C converts Voto + Finale on tracked match into FULLTIME with clean label, ignores if untracked`() {
+        val tracked = existingMatch(home = "Columbus Crew", away = "Inter Miami", homeScore = 0, awayScore = 0)
+        val parsed = DirettaNotificationParser.parseNotification(
+            title = "Columbus Crew - Inter Miami",
+            text = "Voto 6.5 ★ Messi L. Finale. [1-0]",
+            existingMatches = listOf(tracked)
+        )
+        assertEquals(1, parsed.size)
+        val u = parsed.first()
+        assertEquals(MatchEventType.FULLTIME, u.eventType)
+        assertEquals(MatchPeriod.FULL_TIME, u.period)
+        assertEquals(1, u.homeScore)
+        assertEquals(0, u.awayScore)
+        assertEquals("Risultato finale", u.scorerOrDetail)
+
+        val truncated = DirettaNotificationParser.parseNotification(
+            title = "Columbus Crew - Inter Miami",
+            text = "Voto 6.5 ★ Messi L. Finale. [...",
+            existingMatches = listOf(tracked)
+        )
+        assertEquals(1, truncated.size)
+        assertEquals(MatchEventType.FULLTIME, truncated.first().eventType)
+        assertEquals("Risultato finale", truncated.first().scorerOrDetail)
+
+        val untracked = DirettaNotificationParser.parseNotificationWithReport(
+            title = "Columbus Crew - Inter Miami",
+            text = "Voto 6.5 ★ Messi L. Finale. [0-0]",
+            existingMatches = emptyList()
+        )
+        assertTrue(untracked.updates.isEmpty())
+        assertEquals(DirettaNotificationParser.IGNORE_REASON_PREMATCH_OR_RATING, untracked.ignoreReason)
+    }
+
+    @Test
+    fun `recognizes all italian and english FULLTIME variants while not misclassifying Ottavi di finale`() {
+        val variants = listOf("Finale.", "Terminata", "d.c.r.", "d.t.s.", "dopo t.s.", "Finished", "AET", "After penalties")
+        variants.forEach { v ->
+            val u = DirettaNotificationParser.parseNotification(
+                title = "Inter 2 - 1 Milan",
+                text = v
+            ).first()
+            assertEquals("Expected FULLTIME for '$v'", MatchEventType.FULLTIME, u.eventType)
+            assertEquals("Risultato finale", u.scorerOrDetail)
+        }
+
+        val knockoutGoal = DirettaNotificationParser.parseNotification(
+            title = "Inter 1 - 0 Milan",
+            text = "23' Gol! Vlahovic",
+            subText = "Coppa Italia • Ottavi di finale",
+            existingMatches = listOf(existingMatch(homeScore = 0, awayScore = 0, period = MatchPeriod.FIRST_HALF))
+        ).first()
+        assertEquals(MatchEventType.GOAL, knockoutGoal.eventType)
+        assertEquals("Ottavi", knockoutGoal.matchdayOrRound)
     }
 }

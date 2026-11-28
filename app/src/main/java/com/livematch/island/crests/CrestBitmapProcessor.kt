@@ -16,15 +16,68 @@ object CrestBitmapProcessor {
     const val CREST_SIZE_PX = 112
     const val ISLAND_ICON_SIZE_PX = 96
     const val FOCUS_PICS_SIZE_PX = 64
+    const val DARK_CREST_LUMINANCE_THRESHOLD = 0.24f
+
+    fun computeAverageOpaqueLuminance(source: Bitmap): Float {
+        val w = source.width
+        val h = source.height
+        if (w <= 0 || h <= 0) return 1f
+        val pixels = IntArray(w * h)
+        source.getPixels(pixels, 0, w, 0, 0, w, h)
+        return computeAverageOpaqueLuminanceFromArgb(pixels)
+    }
+
+    fun computeAverageOpaqueLuminanceFromArgb(pixels: IntArray): Float {
+        var sumLum = 0.0
+        var count = 0
+        for (px in pixels) {
+            val alpha = (px ushr 24) and 0xFF
+            if (alpha < 48) continue
+            val r = (px ushr 16) and 0xFF
+            val g = (px ushr 8) and 0xFF
+            val b = px and 0xFF
+            val lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+            sumLum += lum
+            count++
+        }
+        return if (count == 0) 1f else (sumLum / count).toFloat()
+    }
+
+    fun needsDarkCrestContrastHalo(pixels: IntArray): Boolean {
+        return computeAverageOpaqueLuminanceFromArgb(pixels) < DARK_CREST_LUMINANCE_THRESHOLD
+    }
 
     fun normalizeCrestBitmap(source: Bitmap, targetSizePx: Int = CREST_SIZE_PX): Bitmap {
         val out = Bitmap.createBitmap(targetSizePx, targetSizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
+        val avgLuminance = computeAverageOpaqueLuminance(source)
+        val needsDarkHalo = avgLuminance < DARK_CREST_LUMINANCE_THRESHOLD
+
+        if (needsDarkHalo) {
+            val center = targetSizePx / 2f
+            val radius = targetSizePx * 0.47f
+            val haloFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = Color.parseColor("#2EFFFFFF")
+            }
+            val haloStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = (targetSizePx * 0.02f).coerceAtLeast(1.2f)
+                color = Color.parseColor("#44FFFFFF")
+            }
+            canvas.drawCircle(center, center, radius, haloFillPaint)
+            canvas.drawCircle(center, center, radius - haloStrokePaint.strokeWidth / 2f, haloStrokePaint)
+        }
+
         val srcW = source.width.coerceAtLeast(1)
         val srcH = source.height.coerceAtLeast(1)
-        val padding = (targetSizePx * 0.05f).coerceAtLeast(3f)
+        val padding = if (needsDarkHalo) {
+            (targetSizePx * 0.11f).coerceAtLeast(6f)
+        } else {
+            (targetSizePx * 0.05f).coerceAtLeast(3f)
+        }
         val targetSize = targetSizePx - padding * 2f
         val scale = minOf(targetSize / srcW.toFloat(), targetSize / srcH.toFloat())
         val drawW = srcW * scale
@@ -37,24 +90,34 @@ object CrestBitmapProcessor {
         return out
     }
 
-    fun scaleForIslandIcon(source: Bitmap): Bitmap {
-        if (source.width == ISLAND_ICON_SIZE_PX &&
-            source.height == ISLAND_ICON_SIZE_PX &&
+    private fun resizeBitmapPreserveContent(source: Bitmap, targetSizePx: Int): Bitmap {
+        if (source.width == targetSizePx &&
+            source.height == targetSizePx &&
             source.config == Bitmap.Config.ARGB_8888
         ) {
             return source
         }
-        return normalizeCrestBitmap(source, ISLAND_ICON_SIZE_PX)
+        val out = Bitmap.createBitmap(targetSizePx, targetSizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val srcW = source.width.coerceAtLeast(1)
+        val srcH = source.height.coerceAtLeast(1)
+        val scale = minOf(targetSizePx / srcW.toFloat(), targetSizePx / srcH.toFloat())
+        val drawW = srcW * scale
+        val drawH = srcH * scale
+        val left = ((targetSizePx - drawW) / 2f).toInt()
+        val top = ((targetSizePx - drawH) / 2f).toInt()
+        val dst = Rect(left, top, (left + drawW).toInt(), (top + drawH).toInt())
+        canvas.drawBitmap(source, null, dst, paint)
+        return out
+    }
+
+    fun scaleForIslandIcon(source: Bitmap): Bitmap {
+        return resizeBitmapPreserveContent(source, ISLAND_ICON_SIZE_PX)
     }
 
     fun scaleForFocusPicsIcon(source: Bitmap): Bitmap {
-        if (source.width == FOCUS_PICS_SIZE_PX &&
-            source.height == FOCUS_PICS_SIZE_PX &&
-            source.config == Bitmap.Config.ARGB_8888
-        ) {
-            return source
-        }
-        return normalizeCrestBitmap(source, FOCUS_PICS_SIZE_PX)
+        return resizeBitmapPreserveContent(source, FOCUS_PICS_SIZE_PX)
     }
 
     fun buildDualSmallIslandBitmap(

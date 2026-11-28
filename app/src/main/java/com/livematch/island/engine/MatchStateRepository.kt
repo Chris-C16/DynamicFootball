@@ -33,6 +33,8 @@ object MatchStateRepository {
     private const val STATE_FILE_NAME = "matches_state.json"
     const val GOAL_ENRICHMENT_WINDOW_MS = 90_000L
     const val FULL_TIME_RETENTION_MS = 300_000L
+    const val ZOMBIE_INACTIVITY_TTL_MS = 135L * 60_000L
+    const val ZOMBIE_MAX_LIFETIME_MS = 165L * 60_000L
     private const val MAX_RAW_LOGS = 10
     private const val MAX_TIMELINE_EVENTS = 25
 
@@ -98,18 +100,22 @@ object MatchStateRepository {
                 TeamAliasRegistry.resolveSearchAlias(parsed.awayTeam)
             )
 
+            val liveClock = existing?.let { MatchClock.computeDisplay(it, nowMs) }
             val resolvedPeriod = parsed.period ?: existing?.period ?: MatchPeriod.FIRST_HALF
+            val periodChanged = existing != null && resolvedPeriod != existing.period
             val resolvedMinute = when {
                 parsed.minute != null -> parsed.minute
+                resolvedPeriod == MatchPeriod.FULL_TIME -> (liveClock?.minute ?: existing?.anchorMinute ?: 90).coerceAtLeast(90)
                 resolvedPeriod == MatchPeriod.SECOND_HALF && (existing?.anchorMinute ?: 0) < 46 -> 46
                 parsed.eventType == MatchEventType.KICKOFF -> 1
-                existing != null -> MatchClock.computeDisplay(existing, nowMs).minute
+                liveClock != null -> liveClock.minute
                 else -> 1
             }
-            val resolvedAdded = if (parsed.minute != null) {
-                parsed.addedMinute
-            } else {
-                existing?.anchorAddedMinute ?: 0
+            val resolvedAdded = when {
+                parsed.minute != null -> parsed.addedMinute
+                periodChanged || resolvedPeriod == MatchPeriod.FULL_TIME || resolvedPeriod == MatchPeriod.HALF_TIME -> 0
+                liveClock != null -> liveClock.addedMinute
+                else -> existing?.anchorAddedMinute ?: 0
             }
             val minuteLabel = MatchClock.formatMinuteLabel(resolvedMinute, resolvedAdded, resolvedPeriod)
 
@@ -163,7 +169,8 @@ object MatchStateRepository {
                     competitionName = nextCompName,
                     matchdayOrRound = nextRound,
                     competitionAccentHex = nextCompAccent,
-                    updatedAtMs = nowMs
+                    updatedAtMs = nowMs,
+                    startedAtMs = nowMs
                 )
                 matchesMap[matchId] = created
                 maybePromoteActiveMatchLocked(created, parsed.eventType.isCritical, favoriteTeamSlugs)
@@ -273,7 +280,8 @@ object MatchStateRepository {
                     competitionName = nextCompName,
                     matchdayOrRound = nextRound,
                     competitionAccentHex = nextCompAccent,
-                    updatedAtMs = nowMs
+                    updatedAtMs = nowMs,
+                    startedAtMs = nowMs
                 )
                 matchesMap[matchId] = updated
                 maybePromoteActiveMatchLocked(updated, true, favoriteTeamSlugs)
@@ -288,8 +296,15 @@ object MatchStateRepository {
             }
 
             val scoreIncreased = parsed.homeScore > existing.homeScore || parsed.awayScore > existing.awayScore
+            val allowScoreDeltaGoal = parsed.eventType == MatchEventType.GOAL ||
+                parsed.eventType == MatchEventType.SCORE_UPDATE
             val newGoalTriggered = (parsed.eventType == MatchEventType.GOAL && (scoreIncreased || !withinEnrichmentWindow)) ||
-                (scoreIncreased && parsed.eventType != MatchEventType.VAR_DISALLOWED)
+                (scoreIncreased && allowScoreDeltaGoal)
+            val resolvedTimelineType = if (parsed.eventType == MatchEventType.SCORE_UPDATE && scoreIncreased) {
+                MatchEventType.GOAL
+            } else {
+                parsed.eventType
+            }
 
             val shouldAddTimelineEvent = parsed.eventType != MatchEventType.SCORE_UPDATE ||
                 !sameScore ||
@@ -297,7 +312,7 @@ object MatchStateRepository {
 
             val updatedTimeline = if (shouldAddTimelineEvent) {
                 val duplicateTop = existing.timeline.firstOrNull()?.let { top ->
-                    top.type == parsed.eventType &&
+                    top.type == resolvedTimelineType &&
                         top.description == cleanDetail &&
                         (nowMs - top.timestampMs) < GOAL_ENRICHMENT_WINDOW_MS
                 } ?: false
@@ -306,7 +321,7 @@ object MatchStateRepository {
                 } else {
                     val ev = MatchEvent(
                         id = UUID.randomUUID().toString(),
-                        type = parsed.eventType,
+                        type = resolvedTimelineType,
                         side = parsed.eventSide,
                         minuteDisplay = minuteLabel,
                         description = cleanDetail,
@@ -332,8 +347,7 @@ object MatchStateRepository {
             }
 
             val scoreChanged = !sameScore
-            val periodChanged = resolvedPeriod != existing.period
-            val isCritical = parsed.eventType.isCritical || scoreChanged || periodChanged
+            val isCritical = resolvedTimelineType.isCritical || scoreChanged || periodChanged
 
             val updated = existing.copy(
                 homeScore = parsed.homeScore,
@@ -495,12 +509,19 @@ object MatchStateRepository {
     }
 
     fun cleanupExpiredFullTimeMatches(nowMs: Long = System.currentTimeMillis()): List<String> {
+        return cleanupExpiredMatches(nowMs)
+    }
+
+    fun cleanupExpiredMatches(nowMs: Long = System.currentTimeMillis()): List<String> {
         synchronized(lock) {
             val expiredIds = matchesMap.values
                 .filter { m ->
-                    m.period == MatchPeriod.FULL_TIME &&
+                    val isFullTimeExpired = m.period == MatchPeriod.FULL_TIME &&
                         m.fullTimeReachedAtMs != null &&
                         (nowMs - m.fullTimeReachedAtMs) >= FULL_TIME_RETENTION_MS
+                    val isInactiveZombie = (nowMs - m.updatedAtMs) >= ZOMBIE_INACTIVITY_TTL_MS
+                    val isTotalLifetimeZombie = (nowMs - m.startedAtMs) >= ZOMBIE_MAX_LIFETIME_MS
+                    isFullTimeExpired || isInactiveZombie || isTotalLifetimeZombie
                 }
                 .map { it.id }
 
@@ -511,6 +532,24 @@ object MatchStateRepository {
             }
             emitAndPersistLocked()
             return expiredIds
+        }
+    }
+
+    fun nextCleanupTimestampMs(nowMs: Long = System.currentTimeMillis()): Long? {
+        synchronized(lock) {
+            if (matchesMap.isEmpty()) return null
+            return matchesMap.values.minOfOrNull { m ->
+                val zombieAt = minOf(
+                    m.updatedAtMs + ZOMBIE_INACTIVITY_TTL_MS,
+                    m.startedAtMs + ZOMBIE_MAX_LIFETIME_MS
+                )
+                val fullTimeAt = if (m.period == MatchPeriod.FULL_TIME && m.fullTimeReachedAtMs != null) {
+                    m.fullTimeReachedAtMs + FULL_TIME_RETENTION_MS
+                } else {
+                    Long.MAX_VALUE
+                }
+                minOf(zombieAt, fullTimeAt).coerceAtLeast(nowMs + 1000L)
+            }
         }
     }
 
@@ -621,6 +660,7 @@ object MatchStateRepository {
             obj.put("awayRank", m.awayRank ?: JSONObject.NULL)
             obj.put("isKnockout", m.isKnockout)
             obj.put("updatedAtMs", m.updatedAtMs)
+            obj.put("startedAtMs", m.startedAtMs)
 
             val evArr = JSONArray()
             for (ev in m.timeline) {
@@ -703,7 +743,8 @@ object MatchStateRepository {
                     homeRank = homeRank,
                     awayRank = awayRank,
                     isKnockout = obj.optBoolean("isKnockout", false),
-                    updatedAtMs = obj.optLong("updatedAtMs")
+                    updatedAtMs = obj.optLong("updatedAtMs"),
+                    startedAtMs = obj.optLong("startedAtMs", obj.optLong("anchorTimestampMs"))
                 )
             )
         }

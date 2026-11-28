@@ -208,4 +208,76 @@ class MatchStateRepositoryTest {
         assertEquals(null, cardRes.match.goalHighlightSide)
         assertEquals(0L, cardRes.match.goalHighlightUntilMs)
     }
+
+    @Test
+    fun `Caso C Voto + Finale updates score and closes match as FULLTIME without triggering GOAL`() {
+        val t0 = 9_000_000L
+        val kickoff = DirettaNotificationParser.parseNotification("Columbus Crew - Inter Miami", "1' Calcio d'inizio").first()
+        MatchStateRepository.ingestParsedUpdate(kickoff, nowMs = t0)
+
+        val finaleWithScore = DirettaNotificationParser.parseNotification(
+            title = "Columbus Crew - Inter Miami",
+            text = "Voto 6.5 ★ Messi L. Finale. [1-0]",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).first()
+
+        val ftRes = MatchStateRepository.ingestParsedUpdate(finaleWithScore, nowMs = t0 + 95 * 60_000L)
+        assertEquals(1, ftRes.match.homeScore)
+        assertEquals(0, ftRes.match.awayScore)
+        assertEquals(MatchPeriod.FULL_TIME, ftRes.match.period)
+        assertEquals(MatchEventType.FULLTIME, ftRes.match.timeline.first().type)
+        assertEquals("FT • Risultato finale", ftRes.match.latestEventSummary())
+        assertFalse(ftRes.goalHighlightTriggered)
+        assertNull(ftRes.match.goalHighlightSide)
+        assertNotNull(ftRes.match.finishedAtMs)
+
+        assertTrue(MatchStateRepository.cleanupExpiredMatches(t0 + 95 * 60_000L + 299_000L).isEmpty())
+        assertEquals(1, MatchStateRepository.cleanupExpiredMatches(t0 + 95 * 60_000L + 300_000L).size)
+        assertTrue(MatchStateRepository.getSnapshotMatches().isEmpty())
+    }
+
+    @Test
+    fun `zombie protection removes match after 135m inactivity or 165m total lifetime`() {
+        val t0 = 10_000_000L
+        val kickoff = DirettaNotificationParser.parseNotification("Inter - Milan", "1' Calcio d'inizio").first()
+        MatchStateRepository.ingestParsedUpdate(kickoff, nowMs = t0)
+
+        // Still active at 134m without updates
+        assertTrue(MatchStateRepository.cleanupExpiredMatches(t0 + 134L * 60_000L).isEmpty())
+        // Expired at 135m inactivity
+        val expiredInactive = MatchStateRepository.cleanupExpiredMatches(t0 + 135L * 60_000L)
+        assertEquals(1, expiredInactive.size)
+        assertTrue(MatchStateRepository.getSnapshotMatches().isEmpty())
+
+        // Even if updated periodically, exceeding 165m from startedAtMs expires the zombie match
+        val kickoff2 = DirettaNotificationParser.parseNotification("Roma - Lazio", "1' Calcio d'inizio").first()
+        MatchStateRepository.ingestParsedUpdate(kickoff2, nowMs = t0)
+        val ht = DirettaNotificationParser.parseNotification(
+            title = "Roma 1 - 0 Lazio",
+            text = "46' Inizio 2° tempo",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).first()
+        MatchStateRepository.ingestParsedUpdate(ht, nowMs = t0 + 60L * 60_000L)
+
+        assertTrue(MatchStateRepository.cleanupExpiredMatches(t0 + 164L * 60_000L).isEmpty())
+        val expiredLifetime = MatchStateRepository.cleanupExpiredMatches(t0 + 165L * 60_000L)
+        assertEquals(1, expiredLifetime.size)
+        assertTrue(MatchStateRepository.getSnapshotMatches().isEmpty())
+    }
+
+    @Test
+    fun `syncs event timeline minute with stoppage time clock instead of stale 45`() {
+        val t0 = 11_000_000L
+        val kickoff = DirettaNotificationParser.parseNotification("Inter - Milan", "1' Calcio d'inizio").first()
+        MatchStateRepository.ingestParsedUpdate(kickoff, nowMs = t0)
+
+        // 46 minutes later -> clock displays 45+2'
+        val lateYellow = DirettaNotificationParser.parseNotification(
+            title = "Inter 0 - 0 Milan",
+            text = "🟨 Ammonizione Barella (Inter)",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).first()
+        val res = MatchStateRepository.ingestParsedUpdate(lateYellow, nowMs = t0 + 46L * 60_000L)
+        assertEquals("45+2'", res.match.timeline.first().minuteDisplay)
+    }
 }

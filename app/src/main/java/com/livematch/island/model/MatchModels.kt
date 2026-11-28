@@ -83,8 +83,12 @@ data class LiveMatch(
     val homeRank: Int? = null,
     val awayRank: Int? = null,
     val isKnockout: Boolean = false,
-    val updatedAtMs: Long = anchorTimestampMs
+    val updatedAtMs: Long = anchorTimestampMs,
+    val startedAtMs: Long = anchorTimestampMs
 ) {
+    val finishedAtMs: Long?
+        get() = fullTimeReachedAtMs
+
     fun isGoalHighlightActive(nowMs: Long): Boolean {
         return goalHighlightSide != null && goalHighlightUntilMs > nowMs
     }

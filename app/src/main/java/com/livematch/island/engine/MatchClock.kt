@@ -14,6 +14,10 @@ data class ClockDisplay(
 
 object MatchClock {
 
+    const val MAX_LOCAL_FIRST_HALF_ADDED = 5
+    const val MAX_LOCAL_SECOND_HALF_ADDED = 7
+    const val MAX_LOCAL_EXTRA_TIME_ADDED = 4
+
     fun computeDisplay(match: LiveMatch, nowMs: Long): ClockDisplay {
         return when (match.period) {
             MatchPeriod.PRE_MATCH -> ClockDisplay(
@@ -52,14 +56,16 @@ object MatchClock {
                 val elapsedMin = ((nowMs - match.anchorTimestampMs).coerceAtLeast(0L) / 60_000L).toInt()
                 val baseMin = match.anchorMinute.coerceIn(1, 45)
                 if (match.anchorAddedMinute > 0) {
-                    val added = (match.anchorAddedMinute + elapsedMin).coerceIn(1, 15)
+                    val cap = maxOf(match.anchorAddedMinute.coerceAtMost(8), MAX_LOCAL_FIRST_HALF_ADDED)
+                    val rawAdded = match.anchorAddedMinute + elapsedMin
+                    val added = rawAdded.coerceIn(1, cap)
                     ClockDisplay(
                         minute = 45,
                         addedMinute = added,
                         label = "45+$added'",
                         progress = 45,
                         maxProgress = 90,
-                        isTicking = true
+                        isTicking = rawAdded < cap
                     )
                 } else {
                     val total = baseMin + elapsedMin
@@ -73,14 +79,15 @@ object MatchClock {
                             isTicking = true
                         )
                     } else {
-                        val added = (total - 45).coerceIn(1, 12)
+                        val rawAdded = total - 45
+                        val added = rawAdded.coerceIn(1, MAX_LOCAL_FIRST_HALF_ADDED)
                         ClockDisplay(
                             minute = 45,
                             addedMinute = added,
                             label = "45+$added'",
                             progress = 45,
                             maxProgress = 90,
-                            isTicking = true
+                            isTicking = rawAdded < MAX_LOCAL_FIRST_HALF_ADDED
                         )
                     }
                 }
@@ -89,14 +96,16 @@ object MatchClock {
                 val elapsedMin = ((nowMs - match.anchorTimestampMs).coerceAtLeast(0L) / 60_000L).toInt()
                 val baseMin = match.anchorMinute.coerceIn(46, 90)
                 if (match.anchorAddedMinute > 0) {
-                    val added = (match.anchorAddedMinute + elapsedMin).coerceIn(1, 15)
+                    val cap = maxOf(match.anchorAddedMinute.coerceAtMost(10), MAX_LOCAL_SECOND_HALF_ADDED)
+                    val rawAdded = match.anchorAddedMinute + elapsedMin
+                    val added = rawAdded.coerceIn(1, cap)
                     ClockDisplay(
                         minute = 90,
                         addedMinute = added,
                         label = "90+$added'",
                         progress = 90,
                         maxProgress = 90,
-                        isTicking = true
+                        isTicking = rawAdded < cap
                     )
                 } else {
                     val total = baseMin + elapsedMin
@@ -110,14 +119,15 @@ object MatchClock {
                             isTicking = true
                         )
                     } else {
-                        val added = (total - 90).coerceIn(1, 15)
+                        val rawAdded = total - 90
+                        val added = rawAdded.coerceIn(1, MAX_LOCAL_SECOND_HALF_ADDED)
                         ClockDisplay(
                             minute = 90,
                             addedMinute = added,
                             label = "90+$added'",
                             progress = 90,
                             maxProgress = 90,
-                            isTicking = true
+                            isTicking = rawAdded < MAX_LOCAL_SECOND_HALF_ADDED
                         )
                     }
                 }
@@ -127,17 +137,19 @@ object MatchClock {
                 val baseMin = match.anchorMinute.coerceIn(91, 120)
                 if (match.anchorAddedMinute > 0) {
                     val baseBoundary = if (baseMin <= 105) 105 else 120
-                    val added = (match.anchorAddedMinute + elapsedMin).coerceIn(1, 10)
+                    val cap = maxOf(match.anchorAddedMinute.coerceAtMost(6), MAX_LOCAL_EXTRA_TIME_ADDED)
+                    val rawAdded = match.anchorAddedMinute + elapsedMin
+                    val added = rawAdded.coerceIn(1, cap)
                     ClockDisplay(
                         minute = baseBoundary,
                         addedMinute = added,
                         label = "$baseBoundary+$added'",
                         progress = baseBoundary,
                         maxProgress = 120,
-                        isTicking = true
+                        isTicking = rawAdded < cap
                     )
                 } else {
-                    val total = (baseMin + elapsedMin).coerceAtMost(125)
+                    val total = (baseMin + elapsedMin).coerceAtMost(120 + MAX_LOCAL_EXTRA_TIME_ADDED)
                     if (total <= 120) {
                         ClockDisplay(
                             minute = total,
@@ -148,14 +160,15 @@ object MatchClock {
                             isTicking = true
                         )
                     } else {
-                        val added = (total - 120).coerceIn(1, 10)
+                        val rawAdded = (baseMin + elapsedMin) - 120
+                        val added = rawAdded.coerceIn(1, MAX_LOCAL_EXTRA_TIME_ADDED)
                         ClockDisplay(
                             minute = 120,
                             addedMinute = added,
                             label = "120+$added'",
                             progress = 120,
                             maxProgress = 120,
-                            isTicking = true
+                            isTicking = rawAdded < MAX_LOCAL_EXTRA_TIME_ADDED
                         )
                     }
                 }

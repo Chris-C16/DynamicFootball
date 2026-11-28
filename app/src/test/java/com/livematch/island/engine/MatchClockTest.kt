@@ -73,4 +73,28 @@ class MatchClockTest {
         assertEquals("FT", ftDisplay.label)
         assertFalse(ftDisplay.isTicking)
     }
+
+    @Test
+    fun `caps local stoppage time at +5 first half and +7 second half and never reaches 45+12`() {
+        val t0 = 4_000_000L
+        val firstHalf = baseMatch(MatchPeriod.FIRST_HALF, anchorMinute = 1, anchorTimestampMs = t0)
+
+        // +56 min elapsed (= 57') -> capped at 45+5', NEVER 45+12'
+        val stalledFirstHalf = MatchClock.computeDisplay(firstHalf, t0 + 56L * 60_000L)
+        assertEquals("45+5'", stalledFirstHalf.label)
+        assertEquals(5, stalledFirstHalf.addedMinute)
+        assertFalse(stalledFirstHalf.isTicking)
+
+        // Hours later -> still capped at 45+5'
+        val zombieHoursLater = MatchClock.computeDisplay(firstHalf, t0 + 300L * 60_000L)
+        assertEquals("45+5'", zombieHoursLater.label)
+        assertFalse(zombieHoursLater.isTicking)
+
+        // 2nd half local stoppage capped at 90+7'
+        val secondHalf = baseMatch(MatchPeriod.SECOND_HALF, anchorMinute = 46, anchorTimestampMs = t0)
+        val stalledSecondHalf = MatchClock.computeDisplay(secondHalf, t0 + 60L * 60_000L)
+        assertEquals("90+7'", stalledSecondHalf.label)
+        assertEquals(7, stalledSecondHalf.addedMinute)
+        assertFalse(stalledSecondHalf.isTicking)
+    }
 }

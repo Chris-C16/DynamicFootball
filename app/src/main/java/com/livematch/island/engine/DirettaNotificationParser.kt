@@ -25,12 +25,37 @@ data class ParsedMatchUpdate(
     val rawSummary: String
 )
 
+data class NotificationParseReport(
+    val updates: List<ParsedMatchUpdate>,
+    val ignoreReason: String? = null
+)
+
 object DirettaNotificationParser {
 
+    const val IGNORE_REASON_PREMATCH_OR_RATING = "Ignorata (Pre-partita / Formazione / Voto)"
+
     private val leadingTagRegex = Regex(
-        """^(?:⚽|🟥|🟨|🔄|❌|▶️|⏸️|🏁|⏱️|🎯|\s)*(?:gol!?|goal!?|rete!?|live|var|ft|ht|rig|pen|espulsione|cartellino\s+rosso|red\s+card|ammonizione|cartellino\s+giallo|yellow\s+card|doppio\s+giallo|second\s+yellow|sostituzione|cambio|substitution|calcio\s+d['’]?inizio|kick[\s-]?off|intervallo|fine\s+partita|risultato\s+finale|full[\s-]?time|half[\s-]?time|inizio\s+2°?\s*tempo|second\s+half)\s*[:\-–—!]?\s*""",
+        """^(?:⚽|🟥|🟨|🔄|❌|▶️|⏸️|🏁|⏱️|🎯|★|⭐|\s)*(?:gol!?|goal!?|rete!?|live|var|ft|ht|rig|pen|espulsione|cartellino\s+rosso|red\s+card|ammonizione|cartellino\s+giallo|yellow\s+card|doppio\s+giallo|second\s+yellow|sostituzione|cambio|substitution|calcio\s+d['’]?inizio|kick[\s-]?off|intervallo|fine\s+partita|risultato\s+finale|finale|full[\s-]?time|half[\s-]?time|inizio\s+2°?\s*tempo|second\s+half)\s*[:\-–—!]?\s*""",
         RegexOption.IGNORE_CASE
     )
+
+    private val preMatchOrLineupRegex = Regex(
+        """\b(?:formazione\s+iniziale|formazioni|formazione\s+ufficiale|ufficiali|in\s+panchina|non\s+convocat[oi]|probabili|starting\s+xi|line[\s-]?up|on\s+the\s+bench|inizia\s+tra|sta\s+per\s+iniziare|starts\s+in|tra\s+poco|partita\s+in\s+programma|in\s+programma\s+ore|quote|pronostic[oi]|scommesse|bonus)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val ratingOrAwardRegex = Regex(
+        """\b(?:voto|rating|valutazione)\s*\d+(?:[.,]\d+)?\b|\b(?:mvp|migliore\s+in\s+campo|man\s+of\s+the\s+match)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val knockoutRoundMaskRegex = Regex(
+        """\b(?:ottavi|quarti|sedicesimi|trentaduesimi)\s+di\s+finale\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val closedBracketAnnotationRegex = Regex("""\[[^\]]*]""")
+    private val unclosedTrailingBracketRegex = Regex("""\[[^\]]*$""")
 
     private val addedMinuteRegex = Regex(
         """\b(\d{1,3})\s*(?:['’′]\s*\+\s*|\+\s*)(\d{1,2})\s*['’′]?\b"""
@@ -47,7 +72,7 @@ object DirettaNotificationParser {
         RegexOption.IGNORE_CASE
     )
     private val standaloneScoreRegex = Regex(
-        """(?<!\+)\b(\[?\d{1,2}\]?)\s*[:\-–]\s*(\[?\d{1,2}\]?)\b(?!\s*['’′])"""
+        """(?:\[\s*(\d{1,2})\s*[:\-–]\s*(\d{1,2})\s*\]|(?<!\+)(\[?\b\d{1,2}\b\]?)\s*[:\-–]\s*(\[?\b\d{1,2}\b\]?)(?!\s*['’′]))"""
     )
     private val timePrefixGuardRegex = Regex(
         """\b(?:ore|at|alle|start|kickoff\s+at)\s*$""",
@@ -92,6 +117,24 @@ object DirettaNotificationParser {
         textLines: List<String> = emptyList(),
         existingMatches: Collection<LiveMatch> = emptyList()
     ): List<ParsedMatchUpdate> {
+        return parseNotificationWithReport(
+            title = title,
+            bigText = bigText,
+            text = text,
+            subText = subText,
+            textLines = textLines,
+            existingMatches = existingMatches
+        ).updates
+    }
+
+    fun parseNotificationWithReport(
+        title: String,
+        bigText: String = "",
+        text: String = "",
+        subText: String = "",
+        textLines: List<String> = emptyList(),
+        existingMatches: Collection<LiveMatch> = emptyList()
+    ): NotificationParseReport {
         val cleanTitle = title.trim()
         val bodyCandidates = listOf(bigText, text, subText)
             .map { it.trim() }
@@ -99,15 +142,20 @@ object DirettaNotificationParser {
             .distinct()
 
         if (textLines.size >= 2) {
-            val lineMatches = textLines.mapNotNull { line ->
-                parseSingleSegment(
+            val lineReports = textLines.map { line ->
+                parseSingleSegmentWithReason(
                     header = line,
                     body = subText,
                     existingMatches = existingMatches
                 )
             }
+            val lineMatches = lineReports.mapNotNull { it.first }
             if (lineMatches.size >= 2) {
-                return lineMatches
+                return NotificationParseReport(updates = lineMatches)
+            }
+            val reason = lineReports.firstNotNullOfOrNull { it.second }
+            if (lineMatches.isEmpty() && reason != null) {
+                return NotificationParseReport(emptyList(), reason)
             }
         }
 
@@ -117,12 +165,16 @@ object DirettaNotificationParser {
             else -> ""
         }
 
-        val single = parseSingleSegment(
+        val (single, reason) = parseSingleSegmentWithReason(
             header = cleanTitle,
             body = combinedBody,
             existingMatches = existingMatches
-        ) ?: return emptyList()
-        return listOf(single)
+        )
+        return if (single != null) {
+            NotificationParseReport(listOf(single))
+        } else {
+            NotificationParseReport(emptyList(), reason)
+        }
     }
 
     fun parseSingleSegment(
@@ -130,11 +182,22 @@ object DirettaNotificationParser {
         body: String,
         existingMatches: Collection<LiveMatch> = emptyList()
     ): ParsedMatchUpdate? {
+        return parseSingleSegmentWithReason(header, body, existingMatches).first
+    }
+
+    private fun parseSingleSegmentWithReason(
+        header: String,
+        body: String,
+        existingMatches: Collection<LiveMatch> = emptyList()
+    ): Pair<ParsedMatchUpdate?, String?> {
         val h = header.trim()
         val b = body.trim()
-        if (h.isBlank() && b.isBlank()) return null
+        if (h.isBlank() && b.isBlank()) return null to null
 
         val allText = listOf(h, b).filter { it.isNotBlank() }.joinToString(" • ")
+        if (preMatchOrLineupRegex.containsMatchIn(allText)) {
+            return null to IGNORE_REASON_PREMATCH_OR_RATING
+        }
 
         var extraction = extractTeamsAndScore(h)
         var scoreSourceFromBody = false
@@ -149,7 +212,7 @@ object DirettaNotificationParser {
             }
         }
 
-        if (extraction == null) return null
+        if (extraction == null) return null to null
 
         var homeScore = extraction.homeScore
         var awayScore = extraction.awayScore
@@ -175,6 +238,42 @@ object DirettaNotificationParser {
 
         val (minute, addedMinute) = extractMinuteAndAdded(allText)
         val lower = allText.lowercase(Locale.ROOT)
+        val maskedKnockoutLower = knockoutRoundMaskRegex.replace(lower, " ")
+        val maskedKnockoutAll = knockoutRoundMaskRegex.replace(allText, " ")
+
+        val isFullTime = containsAny(
+            maskedKnockoutLower,
+            "fine partita", "risultato finale", "terminata", "dopo i rigori",
+            "d.c.r.", "d.t.s.", "dopo t.s.", "full time", "full-time",
+            "final score", "finished", "after penalties"
+        ) || Regex("""\bfinale\b""", RegexOption.IGNORE_CASE).containsMatchIn(maskedKnockoutLower) ||
+            Regex("""\b(?:FT|AET|DCR|DTS)\b""", RegexOption.IGNORE_CASE).containsMatchIn(maskedKnockoutAll)
+
+        val hasRatingOrAward = ratingOrAwardRegex.containsMatchIn(lower)
+        if (hasRatingOrAward) {
+            if (!isFullTime || prevMatch == null) {
+                return null to IGNORE_REASON_PREMATCH_OR_RATING
+            }
+            val (compName, compAccent) = extractCompetition(allText)
+            val roundStr = extractMatchdayOrRound(allText)
+            return ParsedMatchUpdate(
+                homeTeam = extraction.homeTeam,
+                awayTeam = extraction.awayTeam,
+                homeScore = finalHomeScore,
+                awayScore = finalAwayScore,
+                hasExplicitScore = hasExplicitScore,
+                minute = minute,
+                addedMinute = 0,
+                period = MatchPeriod.FULL_TIME,
+                eventType = MatchEventType.FULLTIME,
+                eventSide = EventSide.NEUTRAL,
+                scorerOrDetail = "Risultato finale",
+                competitionName = compName,
+                matchdayOrRound = roundStr,
+                competitionAccentHex = compAccent,
+                rawSummary = allText
+            ) to null
+        }
 
         val scoreIncreased = prevMatch != null &&
             (finalHomeScore > prevMatch.homeScore || finalAwayScore > prevMatch.awayScore)
@@ -209,19 +308,15 @@ object DirettaNotificationParser {
 
         val isSubstitution = allText.contains("🔄") || containsAny(
             lower,
-            "sostituzione", "cambio", "substitution", "entra ", "esce ", "sub:"
+            "sostituzione", "sostituito", "entra in campo", "esce dal campo",
+            "cambio", "substitution", "substituted", "subbed", "entra ", "esce ", "sub:"
         )
-
-        val isFullTime = containsAny(
-            lower,
-            "fine partita", "risultato finale", "full-time", "full time", "final score", "terminata"
-        ) || Regex("""\bFT\b""").containsMatchIn(allText)
 
         val isPenalties = containsAny(
             lower,
-            "calci di rigore", "ai rigori", "dopo i rigori", "penalty shootout", "penalties"
+            "calci di rigore", "ai rigori", "penalty shootout", "penalties"
         ) || Regex("""\b(?:RIG|PEN)\b""").containsMatchIn(allText) ||
-            (Regex("""\brigori\b""", RegexOption.IGNORE_CASE).containsMatchIn(lower) && !hasGoalKeyword)
+            (Regex("""\brigori\b""", RegexOption.IGNORE_CASE).containsMatchIn(lower) && !hasGoalKeyword && !isFullTime)
 
         val isHalfTime = containsAny(
             lower,
@@ -245,23 +340,31 @@ object DirettaNotificationParser {
             "inizio partita", "partita iniziata", "kick-off", "kick off", "match started"
         )
 
+        val hasStarPlayerMarker = allText.contains("★") || allText.contains("⭐")
+        if (prevMatch == null && hasStarPlayerMarker && !hasGoalKeyword && !isFullTime && !isRedCard && !isDoubleYellow) {
+            return null to IGNORE_REASON_PREMATCH_OR_RATING
+        }
+
         val eventType = when {
             isVarDisallowed -> MatchEventType.VAR_DISALLOWED
-            scoreIncreased -> MatchEventType.GOAL
+            scoreIncreased && hasGoalKeyword -> MatchEventType.GOAL
             isDoubleYellow -> MatchEventType.DOUBLE_YELLOW
             isRedCard -> MatchEventType.RED_CARD
             isYellowCard && !hasGoalKeyword -> MatchEventType.YELLOW_CARD
             isSubstitution && !hasGoalKeyword -> MatchEventType.SUBSTITUTION
-            hasGoalKeyword || (bracketSide != EventSide.NEUTRAL && !isFullTime && !isHalfTime && !isPenalties) -> MatchEventType.GOAL
             isFullTime -> MatchEventType.FULLTIME
+            scoreIncreased -> MatchEventType.GOAL
+            hasGoalKeyword || (bracketSide != EventSide.NEUTRAL && !isHalfTime && !isPenalties) -> MatchEventType.GOAL
             isPenalties -> MatchEventType.PENALTIES
             isHalfTime -> MatchEventType.HALFTIME
             isSecondHalf -> MatchEventType.SECOND_HALF
             isExtraTime -> MatchEventType.EXTRA_TIME
-            isKickoff -> MatchEventType.KICKOFF
-            prevMatch == null && !hasExplicitScore && (minute == null || minute <= 2) -> MatchEventType.KICKOFF
-            prevMatch == null && finalHomeScore == 0 && finalAwayScore == 0 && (minute == null || minute <= 2) -> MatchEventType.KICKOFF
+            isKickoff || (prevMatch == null && minute == 1 && !isYellowCard && !isSubstitution) -> MatchEventType.KICKOFF
             else -> MatchEventType.SCORE_UPDATE
+        }
+
+        if (prevMatch == null && eventType == MatchEventType.SCORE_UPDATE && !hasExplicitScore && minute == null) {
+            return null to IGNORE_REASON_PREMATCH_OR_RATING
         }
 
         val resolvedPeriod = when {
@@ -329,7 +432,7 @@ object DirettaNotificationParser {
             matchdayOrRound = roundStr,
             competitionAccentHex = compAccent,
             rawSummary = allText
-        )
+        ) to null
     }
 
     private fun extractCompetition(text: String): Pair<String, String> {
@@ -450,7 +553,10 @@ object DirettaNotificationParser {
         }
         t = t.replace(Regex("""\s*\((?:\d{1,3}(?:\+\d{1,2})?['’′]?|HT|FT|RIG|PEN|LIVE)\)\s*$""", RegexOption.IGNORE_CASE), "")
         t = t.replace(Regex("""\s+\d{1,3}(?:\+\d{1,2})?['’′].*$"""), "")
-        t = t.trim(':', '-', '–', '—', '•', ',', '.', '!', '(', ')')
+        t = t.replace(closedBracketAnnotationRegex, "")
+        t = t.replace(unclosedTrailingBracketRegex, "")
+        t = t.replace("★", "").replace("⭐", "")
+        t = t.trim(':', '-', '–', '—', '•', ',', '.', '!', '(', ')', '[', ']')
         return t.trim()
     }
 
@@ -471,8 +577,8 @@ object DirettaNotificationParser {
             val prefix = text.substring(0, start)
             if (timePrefixGuardRegex.containsMatchIn(prefix)) continue
 
-            val s1Raw = match.groupValues[1]
-            val s2Raw = match.groupValues[2]
+            val s1Raw = match.groupValues[1].ifBlank { match.groupValues[3] }
+            val s2Raw = match.groupValues[2].ifBlank { match.groupValues[4] }
             val s1 = s1Raw.trim('[', ']').toIntOrNull() ?: continue
             val s2 = s2Raw.trim('[', ']').toIntOrNull() ?: continue
             if (s1 in 0..25 && s2 in 0..25) {
@@ -604,20 +710,23 @@ object DirettaNotificationParser {
         if (cleaned.isNotBlank()) {
             cleaned = cleaned.replace(homeTeam, "", ignoreCase = true)
             cleaned = cleaned.replace(awayTeam, "", ignoreCase = true)
+            cleaned = cleaned.replace(closedBracketAnnotationRegex, "")
+            cleaned = cleaned.replace(unclosedTrailingBracketRegex, "")
             cleaned = cleaned.replace(standaloneScoreRegex, "")
             cleaned = cleaned.replace(addedMinuteRegex, "")
             cleaned = cleaned.replace(regularMinuteRegex, "")
-            cleaned = cleaned.replace(Regex("""[⚽🟥🟨🔄❌▶️⏸️🏁⏱️🎯]"""), "")
+            cleaned = cleaned.replace(ratingOrAwardRegex, "")
+            cleaned = cleaned.replace(Regex("""[⚽🟥🟨🔄❌▶️⏸️🏁⏱️🎯★⭐]"""), "")
             cleaned = cleaned.replace(
                 Regex(
-                    """\b(?:gol!?|goal!?|rete!?|espulsione|cartellino\s+rosso|red\s+card|sent\s+off|ammonizione|cartellino\s+giallo|yellow\s+card|booked|doppio\s+giallo|second\s+yellow|sostituzione|cambio|substitution|gol\s+annullato|annullato|disallowed|no\s+goal|var|calcio\s+d['’]?inizio|kick[\s-]?off|fine\s+1°?\s*tempo|intervallo|half[\s-]?time|inizio\s+2°?\s*tempo|second\s+half|fine\s+partita|risultato\s+finale|full[\s-]?time|tempi\s+supplementari|extra\s+time|calci\s+di\s+rigore|penalties|live)\b""",
+                    """\b(?:gol!?|goal!?|rete!?|espulsione|cartellino\s+rosso|red\s+card|sent\s+off|ammonizione|cartellino\s+giallo|yellow\s+card|booked|doppio\s+giallo|second\s+yellow|sostituzione|sostituito|entra\s+in\s+campo|esce\s+dal\s+campo|cambio|substitution|substituted|subbed|gol\s+annullato|annullato|disallowed|no\s+goal|var|calcio\s+d['’]?inizio|kick[\s-]?off|fine\s+1°?\s*tempo|intervallo|half[\s-]?time|inizio\s+2°?\s*tempo|second\s+half|fine\s+partita|risultato\s+finale|finale|finished|d\.c\.r\.|d\.t\.s\.|dopo\s+t\.s\.|dopo\s+i\s+rigori|after\s+penalties|full[\s-]?time|tempi\s+supplementari|extra\s+time|calci\s+di\s+rigore|penalties|live)\b""",
                     RegexOption.IGNORE_CASE
                 ),
                 ""
             )
             cleaned = cleaned.replace(Regex("""\(\s*\)"""), "")
             cleaned = cleaned.replace(Regex("""\s+"""), " ")
-                .trim(' ', ':', '-', '–', '—', '•', ',', '.', '!', '(', ')')
+                .trim(' ', ':', '-', '–', '—', '•', ',', '.', '!', '?', '(', ')', '[', ']', '★', '⭐')
         }
 
         val hasPenaltyTag = Regex("""\((?:rig\.?|pen\.?)\)|\brigore\b|\bpenalty\b""", RegexOption.IGNORE_CASE)
@@ -667,7 +776,7 @@ object DirettaNotificationParser {
             MatchEventType.SECOND_HALF -> "Inizio 2° tempo"
             MatchEventType.EXTRA_TIME -> "Tempi supplementari"
             MatchEventType.PENALTIES -> "Calci di rigore"
-            MatchEventType.FULLTIME -> "Fine partita"
+            MatchEventType.FULLTIME -> "Risultato finale"
             MatchEventType.SCORE_UPDATE -> if (cleaned.length >= 2) cleaned else "Aggiornamento live"
         }
     }

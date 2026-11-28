@@ -181,7 +181,7 @@ class DirettaListenerService : NotificationListenerService() {
 
         val extracted = NotificationTextExtractor.extractFromNotification(notif)
         val nowMs = System.currentTimeMillis()
-        val parsedUpdates = DirettaNotificationParser.parseNotification(
+        val parseReport = DirettaNotificationParser.parseNotificationWithReport(
             title = extracted.title,
             bigText = extracted.bigText,
             text = extracted.text,
@@ -189,13 +189,14 @@ class DirettaListenerService : NotificationListenerService() {
             textLines = extracted.textLines,
             existingMatches = MatchStateRepository.getSnapshotMatches()
         )
+        val parsedUpdates = parseReport.updates
 
         val filteredUpdates = parsedUpdates.filter { u ->
             AppPreferences.matchesFavoriteFilter(u.homeTeam, u.awayTeam)
         }
 
         val outcomeSummary = when {
-            parsedUpdates.isEmpty() -> "Ignorata (non riconosciuta come evento partita)"
+            parsedUpdates.isEmpty() -> parseReport.ignoreReason ?: "Ignorata (non riconosciuta come evento partita)"
             filteredUpdates.isEmpty() -> "Filtrata (non presente in 'Le mie Squadre')"
             else -> filteredUpdates.joinToString(" | ") { u ->
                 val minStr = u.minute?.let { m ->
