@@ -13,7 +13,7 @@ import org.junit.Test
 class IslandMatchHighlightsFormatterTest {
 
     @Test
-    fun `formats every goal, card, penalty and VAR event on separate lines with newline and zero bullets`() {
+    fun `formats 2-line sliding window newest on top without Ammonito prefix`() {
         val now = 1_000_000L
         // LiveMatch timeline is stored newest-first
         val timelineNewestFirst = listOf(
@@ -43,8 +43,39 @@ class IslandMatchHighlightsFormatterTest {
         assertTrue(summary.hasAnyHighlights)
         assertFalse(summary.homeText.contains("•"))
         assertFalse(summary.awayText.contains("•"))
-        assertEquals("⚽ 23' Pedri\n🟨 51' Gavi\n⚽ 61' Yamal", summary.homeText)
-        assertEquals("⚽ 41' Bellingham\n🟥 74' Theo Hernandez", summary.awayText)
+        assertFalse(summary.homeText.contains("Ammonito", ignoreCase = true))
+        assertEquals("⚽ 61' Yamal\n🟨 51' Gavi", summary.homeText)
+        assertEquals("🟥 74' Theo Hernandez\n⚽ 41' Bellingham", summary.awayText)
+    }
+
+    @Test
+    fun `sliding window keeps latest 2 home events in reverse chronological order and omits card prefix when player missing`() {
+        val now = 3_000_000L
+        val match = LiveMatch(
+            id = "inter__vs__milan",
+            homeTeam = "Inter",
+            awayTeam = "Milan",
+            homeCode = "INT",
+            awayCode = "MIL",
+            homeScore = 2,
+            awayScore = 0,
+            period = MatchPeriod.SECOND_HALF,
+            anchorMinute = 60,
+            anchorAddedMinute = 0,
+            anchorTimestampMs = now,
+            hasExplicitMinute = true,
+            timeline = listOf(
+                MatchEvent("3", MatchEventType.GOAL, EventSide.HOME, "54'", "M. Thuram", now + 3),
+                MatchEvent("2", MatchEventType.YELLOW_CARD, EventSide.HOME, "35'", "Ammonito Barella", now + 2),
+                MatchEvent("1", MatchEventType.GOAL, EventSide.HOME, "20'", "Lautaro Martinez", now + 1),
+                MatchEvent("4", MatchEventType.YELLOW_CARD, EventSide.AWAY, "42'", "", now + 2)
+            )
+        )
+
+        val summary = IslandMatchHighlightsFormatter.formatTeamHighlights(match)
+        assertEquals("⚽ 54' M. Thuram\n🟨 35' Barella", summary.homeText)
+        assertEquals("🟨 42'", summary.awayText)
+        assertFalse(summary.awayText.contains("Ammonito", ignoreCase = true))
     }
 
     @Test

@@ -59,7 +59,8 @@ object MatchAutoEnricher {
         val needsSummary = baseCandidate.leagueCode == "all" ||
             baseCandidate.competitionLogoUrl == null ||
             baseCandidate.matchdayOrRound.isBlank() ||
-            baseCandidate.events.isEmpty()
+            baseCandidate.events.isEmpty() ||
+            baseCandidate.events.any { it.description.isBlank() || it.description == "Gol" }
 
         val summary = if (needsSummary) {
             LiveScoreboardClient.fetchEventSummary(baseCandidate.espnEventId, includeFinished = true)
@@ -74,7 +75,11 @@ object MatchAutoEnricher {
         val resolvedKnockout = summary?.isKnockout ?: baseCandidate.isKnockout
         val summaryCandidate = summary?.candidate
 
-        val mergedEvents = if (!summaryCandidate?.events.isNullOrEmpty() && summaryCandidate!!.events.size >= baseCandidate.events.size) {
+        val baseNamedCount = baseCandidate.events.count { it.description.isNotBlank() && it.description != "Gol" }
+        val summaryNamedCount = summaryCandidate?.events?.count { it.description.isNotBlank() && it.description != "Gol" } ?: 0
+        val mergedEvents = if (summaryCandidate != null && summaryCandidate.events.isNotEmpty() &&
+            (summaryCandidate.events.size > baseCandidate.events.size || summaryNamedCount >= baseNamedCount)
+        ) {
             summaryCandidate.events
         } else {
             baseCandidate.events

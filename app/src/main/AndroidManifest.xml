@@ -74,5 +74,9 @@
         <receiver
             android:name=".island.MatchActionReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".engine.PendingKickoffReceiver"
+            android:exported="false" />
     </application>
 </manifest>

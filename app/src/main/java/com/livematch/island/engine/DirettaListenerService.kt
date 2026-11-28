@@ -248,6 +248,19 @@ class DirettaListenerService : NotificationListenerService() {
             }
         }
 
+        val lineupPairs = if (parsedUpdates.isEmpty() &&
+            parseReport.ignoreReason != DirettaNotificationParser.IGNORE_REASON_ALREADY_FINISHED
+        ) {
+            DirettaNotificationParser.extractLineupMatchesForKickoff(
+                title = extracted.title,
+                bigText = extracted.bigText,
+                text = extracted.text,
+                textLines = extracted.textLines
+            )
+        } else {
+            emptyList()
+        }
+
         val lineTrace = if (parseReport.lineOutcomes.isNotEmpty()) {
             " | Righe=[${parseReport.lineOutcomes.joinToString(" ; ")}]"
         } else {
@@ -257,6 +270,10 @@ class DirettaListenerService : NotificationListenerService() {
             .filter { it.isNotBlank() }
             .joinToString(" ")
         val outcomeSummary = when {
+            lineupPairs.isNotEmpty() -> {
+                val scheduledLabel = lineupPairs.joinToString(", ") { "${it.first}-${it.second}" }
+                "Formazioni -> Auto-kickoff 1' armato ($scheduledLabel)$lineTrace"
+            }
             parsedUpdates.isEmpty() -> {
                 val detail = DirettaNotificationParser.classifyDiscardDetail(primaryRaw, parseReport.ignoreReason)
                 "Scartata ($detail)$lineTrace"
@@ -281,7 +298,25 @@ class DirettaListenerService : NotificationListenerService() {
             )
         )
 
-        if (deduplicatedUpdates.isEmpty()) return
+        var lineupScheduled = false
+        if (lineupPairs.isNotEmpty()) {
+            for ((homeTeam, awayTeam) in lineupPairs) {
+                PendingKickoffScheduler.schedulePendingKickoff(
+                    context = applicationContext,
+                    homeTeam = homeTeam,
+                    awayTeam = awayTeam,
+                    scope = scope
+                )
+            }
+            lineupScheduled = true
+        }
+
+        if (deduplicatedUpdates.isEmpty()) {
+            if (!fromActiveScan && lineupScheduled && AppPreferences.silenceDuplicate.value) {
+                runCatching { cancelNotification(sbn.key) }
+            }
+            return
+        }
 
         val highlightDurationMs = AppPreferences.goalHighlightSeconds.value * 1000L
         var anyChanged = false
@@ -297,11 +332,11 @@ class DirettaListenerService : NotificationListenerService() {
             )
             if (result.changed) anyChanged = true
             if (result.isCriticalEvent) anyCritical = true
-            if (result.goalHighlightTriggered || (!fromActiveScan && result.match.isAnyAlertActive(nowMs))) {
+            if (result.goalHighlightTriggered || (!fromActiveScan && result.changed && result.match.isAnyAlertActive(nowMs))) {
                 anyAlertTriggered = true
             }
 
-            if (result.match.scoreboardEventId.isNullOrBlank()) {
+            if (result.changed && result.match.scoreboardEventId.isNullOrBlank()) {
                 scope.launch(Dispatchers.IO) {
                     val enriched = MatchAutoEnricher.enrichLiveMatchIfNeeded(
                         context = applicationContext,
@@ -331,7 +366,7 @@ class DirettaListenerService : NotificationListenerService() {
             )
         }
 
-        if (!fromActiveScan && AppPreferences.silenceDuplicate.value) {
+        if (!fromActiveScan && (anyChanged || lineupScheduled) && AppPreferences.silenceDuplicate.value) {
             runCatching { cancelNotification(sbn.key) }
         }
     }

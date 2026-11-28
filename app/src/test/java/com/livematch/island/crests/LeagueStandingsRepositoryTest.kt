@@ -124,4 +124,111 @@ class LeagueStandingsRepositoryTest {
         assertEquals(4, c.awayRank)
         assertEquals("20'", c.minuteDisplay)
     }
+
+    @Test
+    fun `extracts ESPN team abbreviations, handles null shortName on yellow card, and parses pre-match kickoff schedule`() {
+        val scoreboardWithCardsAndPre = """
+            {
+              "events": [
+                {
+                  "id": "live_1",
+                  "uid": "s:600~l:740~e:live_1",
+                  "season": { "slug": "2026-27-italian-serie-a" },
+                  "competitions": [
+                    {
+                      "date": "2026-11-28T19:45Z",
+                      "status": {
+                        "clock": 2520.0,
+                        "displayClock": "42'",
+                        "type": { "state": "in", "name": "STATUS_FIRST_HALF" }
+                      },
+                      "competitors": [
+                        {
+                          "id": "110",
+                          "homeAway": "home",
+                          "score": "1",
+                          "team": { "id": "110", "shortDisplayName": "Inter", "abbreviation": "INT" }
+                        },
+                        {
+                          "id": "103",
+                          "homeAway": "away",
+                          "score": "0",
+                          "team": { "id": "103", "shortDisplayName": "Milan", "abbreviation": "MIL" }
+                        }
+                      ],
+                      "details": [
+                        {
+                          "yellowCard": true,
+                          "team": { "id": "110" },
+                          "clock": { "value": 2100.0, "displayValue": "35'" },
+                          "athletesInvolved": [
+                            { "shortName": null, "displayName": "Nicolo Barella" }
+                          ]
+                        },
+                        {
+                          "yellowCard": true,
+                          "team": { "id": "103" },
+                          "clock": { "value": 2400.0, "displayValue": "40'" },
+                          "participants": [
+                            { "athlete": { "shortName": "F. Tomori" } }
+                          ]
+                        },
+                        {
+                          "yellowCard": true,
+                          "team": { "id": "103" },
+                          "clock": { "value": 2460.0, "displayValue": "41'" }
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "id": "pre_2",
+                  "uid": "s:600~l:720~e:pre_2",
+                  "season": { "slug": "2026-27-spanish-laliga" },
+                  "date": "2026-11-28T21:00Z",
+                  "competitions": [
+                    {
+                      "date": "2026-11-28T21:00Z",
+                      "status": {
+                        "type": { "state": "pre", "name": "STATUS_SCHEDULED" }
+                      },
+                      "competitors": [
+                        {
+                          "id": "86",
+                          "homeAway": "home",
+                          "team": { "id": "86", "shortDisplayName": "Real Madrid", "abbreviation": "RMA" }
+                        },
+                        {
+                          "id": "83",
+                          "homeAway": "away",
+                          "team": { "id": "83", "shortDisplayName": "Barcelona", "abbreviation": "BAR" }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val live = LeagueStandingsRepository.parseLiveMatchesFromGlobalScoreboardJson(scoreboardWithCardsAndPre)
+        assertEquals(1, live.size)
+        val interMilan = live.first()
+        assertEquals("INT", interMilan.homeAbbreviation)
+        assertEquals("MIL", interMilan.awayAbbreviation)
+        assertEquals(3, interMilan.events.size)
+        assertEquals("Nicolo Barella", interMilan.events[0].description)
+        assertEquals("F. Tomori", interMilan.events[1].description)
+        assertEquals("", interMilan.events[2].description) // Never "Ammonito" fallback!
+
+        val schedules = LeagueStandingsRepository.parseScheduledMatchesFromScoreboardJson(scoreboardWithCardsAndPre)
+        assertEquals(2, schedules.size)
+        val pre = schedules[1]
+        assertEquals("pre_2", pre.espnEventId)
+        assertEquals("Real Madrid", pre.homeTeam)
+        assertEquals("Barcelona", pre.awayTeam)
+        assertFalse(pre.isLiveNow)
+        assertEquals(LeagueStandingsRepository.parseEspnIsoTimestampMs("2026-11-28T21:00Z"), pre.kickoffAtMs)
+    }
 }

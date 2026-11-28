@@ -5,6 +5,7 @@ import com.livematch.island.crests.EspnLiveScorer
 import com.livematch.island.model.EventSide
 import com.livematch.island.model.MatchEventType
 import com.livematch.island.model.MatchPeriod
+import com.livematch.island.model.RawNotificationLogEntry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -122,7 +123,14 @@ class MatchStateRepositoryTest {
     @Test
     fun `full-time matches expire after 5 minutes retention`() {
         val t0 = 5_000_000L
-        val ft = DirettaNotificationParser.parseNotification("Inter 2 - 1 Milan", "FT • Fine partita").first()
+        val kickoff = DirettaNotificationParser.parseNotification("Inter - Milan", "1' Calcio d'inizio").first()
+        MatchStateRepository.ingestParsedUpdate(kickoff, nowMs = t0 - 95 * 60_000L)
+
+        val ft = DirettaNotificationParser.parseNotification(
+            title = "Inter 2 - 1 Milan",
+            text = "FT • Fine partita",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).first()
         MatchStateRepository.ingestParsedUpdate(ft, nowMs = t0)
 
         val earlyCleanup = MatchStateRepository.cleanupExpiredFullTimeMatches(t0 + 299_000L)
@@ -584,5 +592,94 @@ class MatchStateRepositoryTest {
         assertEquals(1, res2.match.timeline.size)
         assertEquals("50'", res2.match.timeline.first().minuteDisplay)
         assertEquals("Lautaro Martinez", res2.match.timeline.first().description)
+    }
+
+    @Test
+    fun `anti-resurrection ignores FULLTIME update for unknown match but closes tracked match`() {
+        val t0 = 19_000_000L
+        val unknownFt = DirettaNotificationParser.parseNotification("Roma 2 - 0 Lazio", "Finale.").first()
+        val ignoredRes = MatchStateRepository.ingestParsedUpdate(unknownFt, nowMs = t0, isDemo = false)
+        assertFalse(ignoredRes.changed)
+        assertTrue(MatchStateRepository.getSnapshotMatches().isEmpty())
+
+        // Known match transitions to FULL_TIME properly
+        val kickoff = DirettaNotificationParser.parseNotification("Roma - Lazio", "1' Calcio d'inizio").first()
+        MatchStateRepository.ingestParsedUpdate(kickoff, nowMs = t0)
+        val trackedFt = DirettaNotificationParser.parseNotification(
+            title = "Roma 2 - 0 Lazio",
+            text = "Finale.",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).first()
+        val appliedRes = MatchStateRepository.ingestParsedUpdate(trackedFt, nowMs = t0 + 95 * 60_000L, isDemo = false)
+        assertTrue(appliedRes.changed)
+        assertEquals(MatchPeriod.FULL_TIME, appliedRes.match.period)
+        assertEquals(2, appliedRes.match.homeScore)
+        assertEquals(1, MatchStateRepository.getSnapshotMatches().size)
+    }
+
+    @Test
+    fun `stacked historical goals never regress active score or duplicate timeline`() {
+        val t0 = 20_000_000L
+        val live2_0 = DirettaNotificationParser.parseNotification(
+            title = "Guidonia - Campobasso 2 - 0",
+            bigText = """
+                ⚽ 53' Gol! [2] - 0 Tonetto M.
+                ⚽ 23' Gol! [1] - 0 Vertainen E.
+                Le Formazioni sono disponibili.
+            """.trimIndent()
+        )
+        assertEquals(2, live2_0.size)
+        live2_0.forEach { MatchStateRepository.ingestParsedUpdate(it, nowMs = t0) }
+
+        val midMatch = MatchStateRepository.getActiveMatch()!!
+        assertEquals(2, midMatch.homeScore)
+        assertEquals(53, midMatch.anchorMinute)
+        assertEquals(2, midMatch.timeline.size)
+
+        // Stacked 1-0 goal re-posted 30 mins later -> never drops 2-0 back to 1-0 or duplicates
+        val stale1_0 = DirettaNotificationParser.parseNotification(
+            title = "Guidonia - Campobasso",
+            text = "⚽ 23' Gol! [1] - 0 Vertainen E."
+        ).first()
+        val staleRes = MatchStateRepository.ingestParsedUpdate(stale1_0, nowMs = t0 + 30 * 60_000L)
+        assertFalse(staleRes.changed)
+        assertEquals(2, MatchStateRepository.getActiveMatch()!!.homeScore)
+
+        // Stacked FT notification arrives 42 mins later -> adds 75' goal & FT cleanly
+        val ftUpdates = DirettaNotificationParser.parseNotification(
+            title = "Guidonia - Campobasso 3 - 0",
+            bigText = """
+                Finale. 3 - 0
+                ⚽ 75' Gol! [3] - 0 Mastrantonio V.
+                ⚽ 53' Gol! [2] - 0 Tonetto M.
+                ⚽ 23' Gol! [1] - 0 Vertainen E.
+                Le Formazioni sono disponibili.
+            """.trimIndent(),
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        )
+        ftUpdates.forEach { MatchStateRepository.ingestParsedUpdate(it, nowMs = t0 + 42 * 60_000L) }
+        val finalMatch = MatchStateRepository.getActiveMatch()!!
+        assertEquals(3, finalMatch.homeScore)
+        assertEquals(MatchPeriod.FULL_TIME, finalMatch.period)
+        val goalScorers = finalMatch.timeline.filter { it.type == MatchEventType.GOAL }.map { it.description }
+        assertEquals(listOf("Mastrantonio V.", "Tonetto M.", "Vertainen E."), goalScorers)
+    }
+
+    @Test
+    fun `deduplicates raw notification logs within 5 second window during rescan`() {
+        val entry = RawNotificationLogEntry(
+            timestampMs = 100_000L,
+            packageName = "eu.livesport.FlashScore_com",
+            title = "Inter - Milan 1 - 0",
+            text = "⚽ 23' Gol! [1] - 0 Lautaro Martinez",
+            details = "",
+            parseOutcome = "GOAL"
+        )
+        MatchStateRepository.recordRawNotificationLog(entry)
+        MatchStateRepository.recordRawNotificationLog(entry.copy(timestampMs = 102_000L, packageName = "eu.livesport.FlashScore_com (Tendina)"))
+        assertEquals(1, MatchStateRepository.rawLogs.value.size)
+
+        MatchStateRepository.recordRawNotificationLog(entry.copy(timestampMs = 105_000L))
+        assertEquals(2, MatchStateRepository.rawLogs.value.size)
     }
 }

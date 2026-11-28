@@ -679,4 +679,141 @@ class DirettaNotificationParserTest {
         assertEquals(MatchPeriod.SECOND_HALF, twoDigitMinuteGoal.first().period)
         assertEquals("Lautaro Martinez", twoDigitMinuteGoal.first().scorerOrDetail)
     }
+
+    @Test
+    fun `parses Guidonia-Campobasso stacked FT notification with all 3 scorers when active and discards when untracked`() {
+        val realStackedBody = """
+            Finale. 3 - 0
+            ⚽ 75' Gol! [3] - 0 Mastrantonio V.
+            ⚽ 53' Gol! [2] - 0 Tonetto M.
+            ⚽ 23' Gol! [1] - 0 Vertainen E.
+            Le Formazioni sono disponibili.
+        """.trimIndent()
+
+        // Untracked match -> anti-resurrection discards entire stacked FT notification
+        val untrackedReport = DirettaNotificationParser.parseNotificationWithReport(
+            title = "Guidonia - Campobasso 3 - 0",
+            bigText = realStackedBody,
+            existingMatches = emptyList()
+        )
+        assertTrue(untrackedReport.updates.isEmpty())
+        assertEquals(DirettaNotificationParser.IGNORE_REASON_ALREADY_FINISHED, untrackedReport.ignoreReason)
+
+        // Tracked match -> extracts all 3 scorers chronologically + FULLTIME, skipping lineup line
+        val active = existingMatch(home = "Guidonia", away = "Campobasso", homeScore = 2, awayScore = 0)
+        val trackedUpdates = DirettaNotificationParser.parseNotification(
+            title = "Guidonia - Campobasso 3 - 0",
+            bigText = realStackedBody,
+            existingMatches = listOf(active)
+        )
+        assertEquals(4, trackedUpdates.size)
+        assertEquals(MatchEventType.GOAL, trackedUpdates[0].eventType)
+        assertEquals(23, trackedUpdates[0].minute)
+        assertEquals(1, trackedUpdates[0].homeScore)
+        assertEquals("Vertainen E.", trackedUpdates[0].scorerOrDetail)
+
+        assertEquals(MatchEventType.GOAL, trackedUpdates[1].eventType)
+        assertEquals(53, trackedUpdates[1].minute)
+        assertEquals(2, trackedUpdates[1].homeScore)
+        assertEquals("Tonetto M.", trackedUpdates[1].scorerOrDetail)
+
+        assertEquals(MatchEventType.GOAL, trackedUpdates[2].eventType)
+        assertEquals(75, trackedUpdates[2].minute)
+        assertEquals(3, trackedUpdates[2].homeScore)
+        assertEquals("Mastrantonio V.", trackedUpdates[2].scorerOrDetail)
+
+        assertEquals(MatchEventType.FULLTIME, trackedUpdates[3].eventType)
+        assertEquals(MatchPeriod.FULL_TIME, trackedUpdates[3].period)
+        assertEquals(3, trackedUpdates[3].homeScore)
+        assertEquals(0, trackedUpdates[3].awayScore)
+    }
+
+    @Test
+    fun `parses Frosinone-Parma stacked FT with editorial HIGHLIGHTS line and hattrick Bobcek T`() {
+        val stackedEditorialBody = """
+            Frosinone 3-0 Parma | Serie B | HIGHLIGHTS | Serie BKT 2025/26
+            Finale. 3 - 0
+            ⚽ 88' Gol! [3] - 0 Bobcek T.
+            ⚽ 74' Gol! [2] - 0 Bobcek T.
+            ⚽ 12' Gol! [1] - 0 Bobcek T.
+            Le Formazioni sono disponibili.
+        """.trimIndent()
+
+        // Untracked -> anti-resurrection blocks it
+        val untracked = DirettaNotificationParser.parseNotification(
+            title = "Frosinone - Parma 3 - 0",
+            bigText = stackedEditorialBody,
+            existingMatches = emptyList()
+        )
+        assertTrue(untracked.isEmpty())
+
+        // Tracked -> ignores editorial HIGHLIGHTS + lineup, returns 3 goals + FULLTIME
+        val tracked = existingMatch(home = "Frosinone", away = "Parma", homeScore = 2, awayScore = 0)
+        val report = DirettaNotificationParser.parseNotificationWithReport(
+            title = "Frosinone - Parma 3 - 0",
+            bigText = stackedEditorialBody,
+            existingMatches = listOf(tracked)
+        )
+        assertEquals(4, report.updates.size)
+        assertTrue(report.lineOutcomes[0].contains("Editoriale"))
+        assertEquals(listOf(12, 74, 88), report.updates.take(3).map { it.minute })
+        assertTrue(report.updates.take(3).all { it.scorerOrDetail == "Bobcek T." && it.eventSide == EventSide.HOME })
+        assertEquals(MatchEventType.FULLTIME, report.updates[3].eventType)
+    }
+
+    @Test
+    fun `parses Guidonia-Campobasso live stacked 2-0 with 2 goals and trailing lineup line`() {
+        val liveStackedBody = """
+            ⚽ 53' Gol! [2] - 0 Tonetto M.
+            ⚽ 23' Gol! [1] - 0 Vertainen E.
+            Le Formazioni sono disponibili.
+        """.trimIndent()
+
+        val updates = DirettaNotificationParser.parseNotification(
+            title = "Guidonia - Campobasso 2 - 0",
+            bigText = liveStackedBody,
+            existingMatches = emptyList()
+        )
+        assertEquals(2, updates.size)
+        assertEquals(23, updates[0].minute)
+        assertEquals(1, updates[0].homeScore)
+        assertEquals("Vertainen E.", updates[0].scorerOrDetail)
+
+        assertEquals(53, updates[1].minute)
+        assertEquals(2, updates[1].homeScore)
+        assertEquals(0, updates[1].awayScore)
+        assertEquals("Tonetto M.", updates[1].scorerOrDetail)
+    }
+
+    @Test
+    fun `extracts lineup team pairs cleanly for PendingKickoffScheduler while ignoring promo and removes Ammonito prefix`() {
+        val singlePairs = DirettaNotificationParser.extractLineupMatchesForKickoff(
+            title = "Guidonia - Campobasso",
+            text = "Le Formazioni sono disponibili."
+        )
+        assertEquals(listOf("Guidonia" to "Campobasso"), singlePairs)
+
+        val starPairs = DirettaNotificationParser.extractLineupMatchesForKickoff(
+            title = "Columbus Crew - Inter Miami",
+            text = "★ Messi L. è nella formazione iniziale"
+        )
+        assertEquals(listOf("Columbus Crew" to "Inter Miami"), starPairs)
+
+        val groupedPairs = DirettaNotificationParser.extractLineupMatchesForKickoff(
+            title = "2 nuovi aggiornamenti",
+            textLines = listOf(
+                "Frosinone - Parma Le Formazioni sono disponibili.",
+                "Guidonia - Campobasso Le Formazioni sono disponibili."
+            )
+        )
+        assertEquals(listOf("Frosinone" to "Parma", "Guidonia" to "Campobasso"), groupedPairs)
+
+        val yellow = DirettaNotificationParser.parseNotification(
+            title = "Inter 1 - 0 Milan",
+            text = "🟨 35' Ammonito Barella (Inter)"
+        ).first()
+        assertEquals(MatchEventType.YELLOW_CARD, yellow.eventType)
+        assertFalse(yellow.scorerOrDetail.contains("Ammonit", ignoreCase = true))
+        assertEquals("Barella", yellow.scorerOrDetail)
+    }
 }

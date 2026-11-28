@@ -169,9 +169,83 @@ data class RawNotificationLogEntry(
 
 object TeamIdentityHelper {
     private val ignoredPrefixes = setOf(
-        "fc", "ac", "as", "ss", "ssc", "us", "uc", "acf", "cd", "cf", "rc",
+        "fc", "cf", "ac", "as", "ss", "ssc", "us", "uc", "acf", "cd", "rc", "rcd", "ca",
         "real", "atletico", "atlético", "sporting", "dynamo", "dinamo", "rb", "sv", "vfb", "tsg"
     )
+
+    private val codeOverrides: Map<String, String> = mapOf(
+        "inter" to "INT",
+        "inter milan" to "INT",
+        "inter milano" to "INT",
+        "fc inter" to "INT",
+        "internazionale" to "INT",
+        "internazionale milano" to "INT",
+        "fc internazionale milano" to "INT",
+        "inter miami" to "MIA",
+        "inter miami cf" to "MIA",
+        "real madrid" to "RMA",
+        "ac milan" to "MIL",
+        "milan" to "MIL",
+        "as roma" to "ROM",
+        "roma" to "ROM",
+        "fc barcelona" to "BAR",
+        "barcelona" to "BAR",
+        "barcellona" to "BAR",
+        "juventus" to "JUV",
+        "juve" to "JUV",
+        "ssc napoli" to "NAP",
+        "napoli" to "NAP",
+        "atletico madrid" to "ATM",
+        "atl madrid" to "ATM",
+        "club atletico de madrid" to "ATM",
+        "manchester united" to "MUN",
+        "man united" to "MUN",
+        "man utd" to "MUN",
+        "manchester city" to "MCI",
+        "man city" to "MCI",
+        "paris saint germain" to "PSG",
+        "paris sg" to "PSG",
+        "psg" to "PSG",
+        "bayern munich" to "BAY",
+        "bayern monaco" to "BAY",
+        "bayern munchen" to "BAY",
+        "fc bayern munich" to "BAY",
+        "bayern" to "BAY",
+        "hellas verona" to "VER",
+        "verona" to "VER",
+        "borussia dortmund" to "BVB",
+        "dortmund" to "BVB",
+        "tottenham hotspur" to "TOT",
+        "tottenham" to "TOT",
+        "newcastle united" to "NEW",
+        "aston villa" to "AVL",
+        "west ham united" to "WHU",
+        "crystal palace" to "CRY",
+        "nottingham forest" to "NFO",
+        "wolverhampton wanderers" to "WOL",
+        "bayer leverkusen" to "LEV",
+        "rb leipzig" to "RBL",
+        "eintracht frankfurt" to "SGE",
+        "ss lazio" to "LAZ",
+        "lazio" to "LAZ",
+        "acf fiorentina" to "FIO",
+        "fiorentina" to "FIO",
+        "atalanta" to "ATA",
+        "bologna" to "BOL",
+        "torino" to "TOR",
+        "athletic club" to "ATH",
+        "athletic bilbao" to "ATH",
+        "real betis" to "BET",
+        "real sociedad" to "RSO",
+        "sporting cp" to "SCP",
+        "fc porto" to "POR",
+        "sl benfica" to "BEN",
+        "benfica" to "BEN",
+        "guidonia" to "GUI",
+        "guidonia montecelio" to "GUI"
+    )
+
+    private val espnAbbrRegex = Regex("^[A-Z0-9]{2,4}$")
 
     fun normalizeTeamSlug(raw: String): String {
         val normalized = Normalizer.normalize(raw.lowercase(Locale.ROOT), Normalizer.Form.NFD)
@@ -186,14 +260,25 @@ object TeamIdentityHelper {
         return if (isDemo) "demo__$base" else base
     }
 
+    fun resolvePreferredCode(teamName: String, espnAbbreviation: String? = null): String {
+        val espnClean = espnAbbreviation?.trim()?.uppercase(Locale.ROOT)
+        if (espnClean != null && espnAbbrRegex.matches(espnClean)) {
+            return espnClean
+        }
+        return generateTeamCode(teamName)
+    }
+
     fun generateTeamCode(teamName: String): String {
         val cleaned = Normalizer.normalize(teamName.trim(), Normalizer.Form.NFD)
             .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
             .replace(Regex("[^A-Za-z0-9\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
             .trim()
         if (cleaned.isBlank()) return "TEA"
 
-        val words = cleaned.split(Regex("\\s+")).filter { it.isNotBlank() }
+        codeOverrides[cleaned.lowercase(Locale.ROOT)]?.let { return it }
+
+        val words = cleaned.split(' ').filter { it.isNotBlank() }
         val significant = words.filterNot { it.lowercase(Locale.ROOT) in ignoredPrefixes }
             .ifEmpty { words }
 

@@ -318,12 +318,13 @@
                 android:ellipsize="end"
                 android:fontFamily="sans-serif-medium"
                 android:gravity="start|top"
-                android:lineSpacingMultiplier="1.06"
-                android:maxLines="4"
+                android:lineSpacingExtra="2dp"
+                android:maxLines="2"
                 android:paddingEnd="6dp"
                 android:singleLine="false"
                 android:textColor="#FFE2E8F0"
-                android:textSize="10.5sp" />
+                android:textSize="12.5sp"
+                android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/tv_away_events"
@@ -333,12 +334,13 @@
                 android:ellipsize="end"
                 android:fontFamily="sans-serif-medium"
                 android:gravity="end|top"
-                android:lineSpacingMultiplier="1.06"
-                android:maxLines="4"
+                android:lineSpacingExtra="2dp"
+                android:maxLines="2"
                 android:paddingStart="6dp"
                 android:singleLine="false"
                 android:textColor="#FFE2E8F0"
-                android:textSize="10.5sp" />
+                android:textSize="12.5sp"
+                android:textStyle="bold" />
         </LinearLayout>
 
         <LinearLayout

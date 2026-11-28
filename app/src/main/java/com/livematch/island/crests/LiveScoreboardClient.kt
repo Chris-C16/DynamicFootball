@@ -20,6 +20,17 @@ data class EspnSingleSummaryMetadata(
     val candidate: EspnLiveMatchCandidate?
 )
 
+data class EspnScheduledMatchInfo(
+    val espnEventId: String,
+    val leagueCode: String,
+    val competitionName: String,
+    val homeTeam: String,
+    val awayTeam: String,
+    val kickoffAtMs: Long,
+    val isLiveNow: Boolean,
+    val liveCandidate: EspnLiveMatchCandidate?
+)
+
 object LiveScoreboardClient {
 
     private const val CONNECT_TIMEOUT_MS = 2800
@@ -197,7 +208,7 @@ object LiveScoreboardClient {
                 else -> ""
             }
             val isKo = isKnockoutTournament(slug, translatedName, roundLabel)
-            val parsedCandidate = comp?.let {
+            val parsedCandidateRaw = comp?.let {
                 LeagueStandingsRepository.parseSingleCompetitionObject(
                     eventId = eventId,
                     comp = it,
@@ -209,6 +220,41 @@ object LiveScoreboardClient {
                     isKnockoutDefault = isKo,
                     includeFinished = includeFinished
                 )
+            }
+            val parsedCandidate = if (parsedCandidateRaw != null) {
+                val hasBlankEvents = parsedCandidateRaw.events.isEmpty() ||
+                    parsedCandidateRaw.events.any { it.description.isBlank() || it.description == "Gol" }
+                if (hasBlankEvents) {
+                    val competitors = comp.optJSONArray("competitors")
+                    var hId = ""
+                    var aId = ""
+                    if (competitors != null) {
+                        for (c in 0 until competitors.length()) {
+                            val item = competitors.optJSONObject(c) ?: continue
+                            val tid = item.optString("id").ifBlank { item.optJSONObject("team")?.optString("id").orEmpty() }
+                            when (item.optString("homeAway")) {
+                                "home" -> hId = tid
+                                "away" -> aId = tid
+                            }
+                        }
+                    }
+                    val keyEvents = LeagueStandingsRepository.parseEspnKeyEvents(
+                        keyEvents = root.optJSONArray("keyEvents"),
+                        homeId = hId,
+                        awayId = aId
+                    )
+                    val keyNamed = keyEvents.count { it.description.isNotBlank() && it.description != "Gol" }
+                    val rawNamed = parsedCandidateRaw.events.count { it.description.isNotBlank() && it.description != "Gol" }
+                    if (keyEvents.isNotEmpty() && (parsedCandidateRaw.events.isEmpty() || keyNamed > rawNamed)) {
+                        parsedCandidateRaw.copy(events = keyEvents)
+                    } else {
+                        parsedCandidateRaw
+                    }
+                } else {
+                    parsedCandidateRaw
+                }
+            } else {
+                null
             }
 
             EspnSingleSummaryMetadata(
@@ -247,6 +293,40 @@ object LiveScoreboardClient {
             }
         }
         fetchEventSummary(eventId, includeFinished = true)?.candidate
+    }
+
+    suspend fun findMatchScheduleForKickoff(
+        homeTeam: String,
+        awayTeam: String
+    ): EspnScheduledMatchInfo? = withContext(Dispatchers.IO) {
+        val globalRaw = httpGet(ALL_SCOREBOARD_URL)
+        if (!globalRaw.isNullOrBlank()) {
+            val scheduledGlobal = LeagueStandingsRepository.parseScheduledMatchesFromScoreboardJson(globalRaw)
+            scheduledGlobal.firstOrNull { s ->
+                MatchAutoEnricher.teamsMatchFuzzy(homeTeam, s.homeTeam) &&
+                    MatchAutoEnricher.teamsMatchFuzzy(awayTeam, s.awayTeam)
+            }?.let { return@withContext it }
+        }
+
+        // Fallback across top domestic/UEFA leagues if omitted from /all/scoreboard
+        coroutineScope {
+            val topLeagues = priorityFallbackLeagues.take(15)
+            val hits = topLeagues.map { league ->
+                async {
+                    val raw = httpGet("https://site.api.espn.com/apis/site/v2/sports/soccer/${league.espnCode}/scoreboard")
+                        ?: return@async null
+                    val parsed = LeagueStandingsRepository.parseScheduledMatchesFromScoreboardJson(
+                        scoreboardRaw = raw,
+                        leagueSlugOverride = league.espnCode
+                    )
+                    parsed.firstOrNull { s ->
+                        MatchAutoEnricher.teamsMatchFuzzy(homeTeam, s.homeTeam) &&
+                            MatchAutoEnricher.teamsMatchFuzzy(awayTeam, s.awayTeam)
+                    }
+                }
+            }.awaitAll()
+            hits.firstOrNull { it != null }
+        }
     }
 
     fun extractPreferredLogoUrl(logosArr: JSONArray?): String? {

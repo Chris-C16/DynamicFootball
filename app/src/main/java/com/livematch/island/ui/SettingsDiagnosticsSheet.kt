@@ -4,6 +4,9 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -470,11 +473,62 @@ fun SettingsDiagnosticsSheet(
 
             SheetSwitchRow(
                 title = "Silenzia duplicato Diretta",
-                subtitle = "Cancella la notifica originale Diretta dopo averla letta così resta solo la pillola.",
+                subtitle = "Cancella la notifica originale Diretta dopo averla elaborata così resta solo la pillola.",
                 checked = silenceDuplicate,
                 font = font,
                 onCheckedChange = { AppPreferences.setSilenceDuplicate(context, it) }
             )
+            Spacer(Modifier.height(6.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF0EA5E9).copy(alpha = 0.10f))
+                    .border(0.8.dp, Color(0xFF38BDF8).copy(alpha = 0.28f), RoundedCornerShape(16.dp))
+                    .clickable {
+                        val targetPkg = sourceFilter.takeIf { it.isNotBlank() }
+                            ?: installedApps.firstOrNull { it.isRecommendedSportApp }?.packageName
+                            ?: "eu.livesport.FlashScore_com"
+                        val opened = runCatching {
+                            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                putExtra(Settings.EXTRA_APP_PACKAGE, targetPkg)
+                            }
+                            context.startActivity(intent)
+                        }.isSuccess
+                        if (!opened) {
+                            runCatching {
+                                val fallbackIntent = Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.fromParts("package", targetPkg, null)
+                                )
+                                context.startActivity(fallbackIntent)
+                            }.onFailure {
+                                Toast.makeText(
+                                    context,
+                                    "Apri manualmente Impostazioni → App → Diretta → Notifiche",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = "Impostazioni Notifiche Diretta →",
+                    fontFamily = font,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    color = Color(0xFF7DD3FC)
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = "Per il miglior risultato: mantieni notifiche Diretta attive, ma disattiva banner fluttuanti, suono e vibrazione.",
+                    fontFamily = font,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp,
+                    color = Color(0xFF94A3B8)
+                )
+            }
             Spacer(Modifier.height(8.dp))
             SheetSwitchRow(
                 title = "Fallback lato destro senza stemma",

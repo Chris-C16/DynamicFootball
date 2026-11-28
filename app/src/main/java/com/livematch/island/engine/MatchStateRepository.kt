@@ -37,6 +37,7 @@ object MatchStateRepository {
     const val FULL_TIME_RETENTION_MS = 300_000L
     const val ZOMBIE_INACTIVITY_TTL_MS = 135L * 60_000L
     const val ZOMBIE_MAX_LIFETIME_MS = 165L * 60_000L
+    const val RAW_LOG_DEDUP_WINDOW_MS = 5_000L
     private const val MAX_RAW_LOGS = 10
     private const val MAX_TIMELINE_EVENTS = 25
 
@@ -84,6 +85,12 @@ object MatchStateRepository {
 
     fun recordRawNotificationLog(entry: RawNotificationLogEntry) {
         synchronized(lock) {
+            val normalizedKey = "${entry.title.trim()}|${entry.text.trim()}"
+            val duplicateRecent = _rawLogs.value.any { existing ->
+                "${existing.title.trim()}|${existing.text.trim()}" == normalizedKey &&
+                    kotlin.math.abs(entry.timestampMs - existing.timestampMs) < RAW_LOG_DEDUP_WINDOW_MS
+            }
+            if (duplicateRecent) return
             val updated = listOf(entry) + _rawLogs.value.take(MAX_RAW_LOGS - 1)
             _rawLogs.value = updated
         }
@@ -170,6 +177,30 @@ object MatchStateRepository {
             }
 
             if (existing == null) {
+                // Anti-resurrection rule: never create a brand-new live match from a FULLTIME notification
+                if (!isDemo && parsed.eventType == MatchEventType.FULLTIME) {
+                    val ignoredDummy = LiveMatch(
+                        id = matchId,
+                        homeTeam = parsed.homeTeam,
+                        awayTeam = parsed.awayTeam,
+                        homeCode = TeamIdentityHelper.generateTeamCode(parsed.homeTeam),
+                        awayCode = TeamIdentityHelper.generateTeamCode(parsed.awayTeam),
+                        homeScore = parsed.homeScore,
+                        awayScore = parsed.awayScore,
+                        period = MatchPeriod.FULL_TIME,
+                        anchorMinute = 90,
+                        anchorAddedMinute = 0,
+                        anchorTimestampMs = nowMs,
+                        hasExplicitMinute = true
+                    )
+                    return IngestResult(
+                        match = ignoredDummy,
+                        changed = false,
+                        isCriticalEvent = false,
+                        goalHighlightTriggered = false,
+                        isEnrichmentOnly = false
+                    )
+                }
                 val initHomeColor = CrestBitmapProcessor.deterministicTeamColorHex(parsed.homeTeam)
                 val initAwayColor = CrestBitmapProcessor.deterministicTeamColorHex(parsed.awayTeam)
                 val initTimeline = listOf(
@@ -370,6 +401,83 @@ object MatchStateRepository {
             }
 
             val scoreIncreased = parsed.homeScore > existing.homeScore || parsed.awayScore > existing.awayScore
+            val scoreRegressed = parsed.eventType != MatchEventType.VAR_DISALLOWED &&
+                parsed.eventType != MatchEventType.FULLTIME &&
+                (parsed.homeScore < existing.homeScore || parsed.awayScore < existing.awayScore)
+
+            if (scoreRegressed) {
+                // Stacked older event (e.g. 23' [1]-0 when match is already 2-0/3-0):
+                // never regress live score/clock or re-fire alert; only backfill timeline if missing.
+                val backfillType = parsed.eventType
+                val existingIdx = existing.timeline.indexOfFirst { ex ->
+                    ex.type == backfillType &&
+                        (ex.side == parsed.eventSide || parsed.eventSide == EventSide.NEUTRAL || ex.side == EventSide.NEUTRAL) &&
+                        (parsed.minute != null && minutesWithinTolerance(ex.minuteDisplay, parsed.minute + parsed.addedMinute, 1))
+                }
+                val updatedTimeline = if (existingIdx >= 0) {
+                    val ex = existing.timeline[existingIdx]
+                    val isGenericEx = ex.description.startsWith("Gol", ignoreCase = true) ||
+                        ex.description.isBlank() ||
+                        ex.description.contains("Cartellino", ignoreCase = true)
+                    if (isGenericEx && cleanDetail.isNotBlank() && !cleanDetail.startsWith("Gol", ignoreCase = true)) {
+                        existing.timeline.mapIndexed { idx, item ->
+                            if (idx == existingIdx) item.copy(description = cleanDetail, minuteDisplay = minuteLabel) else item
+                        }
+                    } else {
+                        return IngestResult(
+                            match = existing,
+                            changed = false,
+                            isCriticalEvent = false,
+                            goalHighlightTriggered = false,
+                            isEnrichmentOnly = false
+                        )
+                    }
+                } else {
+                    val backfilledEv = MatchEvent(
+                        id = UUID.randomUUID().toString(),
+                        type = backfillType,
+                        side = parsed.eventSide,
+                        minuteDisplay = minuteLabel,
+                        description = cleanDetail,
+                        timestampMs = nowMs
+                    )
+                    (existing.timeline + backfilledEv)
+                        .sortedWith(
+                            compareByDescending<MatchEvent> { eventSortOrder(it) }
+                                .thenByDescending { it.timestampMs }
+                        )
+                        .take(MAX_TIMELINE_EVENTS)
+                }
+                val backfilledMatch = existing.copy(timeline = updatedTimeline)
+                matchesMap[matchId] = backfilledMatch
+                emitAndPersistLocked()
+                return IngestResult(
+                    match = backfilledMatch,
+                    changed = true,
+                    isCriticalEvent = false,
+                    goalHighlightTriggered = false,
+                    isEnrichmentOnly = true
+                )
+            }
+
+            if (sameScore && parsed.minute != null && parsed.eventType != MatchEventType.FULLTIME) {
+                val alreadyInTimeline = existing.timeline.any { ex ->
+                    ex.type == parsed.eventType &&
+                        ex.side == parsed.eventSide &&
+                        minutesWithinTolerance(ex.minuteDisplay, parsed.minute + parsed.addedMinute, tolerance = 1) &&
+                        ex.description.equals(cleanDetail, ignoreCase = true)
+                }
+                if (alreadyInTimeline) {
+                    return IngestResult(
+                        match = existing,
+                        changed = false,
+                        isCriticalEvent = false,
+                        goalHighlightTriggered = false,
+                        isEnrichmentOnly = false
+                    )
+                }
+            }
+
             val allowScoreDeltaGoal = parsed.eventType == MatchEventType.GOAL ||
                 parsed.eventType == MatchEventType.SCORE_UPDATE
             val newGoalTriggered = (parsed.eventType == MatchEventType.GOAL && (scoreIncreased || !withinEnrichmentWindow)) ||
@@ -656,11 +764,7 @@ object MatchStateRepository {
                         ev.isYellowCard -> MatchEventType.YELLOW_CARD
                         else -> MatchEventType.GOAL
                     }
-                    val evDesc = when {
-                        ev.isRedCard -> "Espulsione ${ev.description}"
-                        ev.isYellowCard -> "Ammonito ${ev.description}"
-                        else -> ev.description
-                    }
+                    val evDesc = ev.description.trim()
                     MatchEvent(
                         id = UUID.randomUUID().toString(),
                         type = evType,
@@ -697,8 +801,8 @@ object MatchStateRepository {
                 id = matchId,
                 homeTeam = candidate.homeTeam,
                 awayTeam = candidate.awayTeam,
-                homeCode = TeamIdentityHelper.generateTeamCode(candidate.homeTeam),
-                awayCode = TeamIdentityHelper.generateTeamCode(candidate.awayTeam),
+                homeCode = TeamIdentityHelper.resolvePreferredCode(candidate.homeTeam, candidate.homeAbbreviation),
+                awayCode = TeamIdentityHelper.resolvePreferredCode(candidate.awayTeam, candidate.awayAbbreviation),
                 homeScore = candidate.homeScore,
                 awayScore = candidate.awayScore,
                 period = candidate.period,
@@ -850,6 +954,8 @@ object MatchStateRepository {
             }
 
             val updated = current.copy(
+                homeCode = TeamIdentityHelper.resolvePreferredCode(current.homeTeam, candidate.homeAbbreviation),
+                awayCode = TeamIdentityHelper.resolvePreferredCode(current.awayTeam, candidate.awayAbbreviation),
                 homeScore = maxOf(current.homeScore, candidate.homeScore),
                 awayScore = maxOf(current.awayScore, candidate.awayScore),
                 period = resolvedPeriod,
@@ -891,11 +997,7 @@ object MatchStateRepository {
                 ev.isYellowCard -> MatchEventType.YELLOW_CARD
                 else -> MatchEventType.GOAL
             }
-            val evDesc = when {
-                ev.isRedCard -> "Espulsione ${ev.description}"
-                ev.isYellowCard -> "Ammonito ${ev.description}"
-                else -> ev.description
-            }
+            val evDesc = ev.description.trim()
 
             val exactMatchIdx = merged.indexOfFirst { ex ->
                 ex.type == evType &&
@@ -904,10 +1006,11 @@ object MatchStateRepository {
             }
             if (exactMatchIdx >= 0) {
                 val ex = merged[exactMatchIdx]
-                val isGenericEx = ex.description.startsWith("Gol", ignoreCase = true) ||
-                    ex.description == "Gol!" ||
-                    ex.description == "Ammonito" ||
-                    ex.description == "Espulsione"
+                val isGenericEx = ex.description.isBlank() ||
+                    ex.description.startsWith("Gol", ignoreCase = true) ||
+                    ex.description.startsWith("Cartellino", ignoreCase = true) ||
+                    ex.description.equals("Ammonito", ignoreCase = true) ||
+                    ex.description.equals("Espulsione", ignoreCase = true)
                 if (isGenericEx && evDesc.isNotBlank()) {
                     merged[exactMatchIdx] = ex.copy(
                         minuteDisplay = ev.minuteDisplay,

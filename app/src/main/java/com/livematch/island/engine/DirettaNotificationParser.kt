@@ -34,9 +34,31 @@ data class NotificationParseReport(
 object DirettaNotificationParser {
 
     const val IGNORE_REASON_PREMATCH_OR_RATING = "Ignorata (Pre-partita / Formazione / Voto)"
+    const val IGNORE_REASON_ALREADY_FINISHED = "Ignorata (Partita già terminata)"
+    const val IGNORE_REASON_EDITORIAL_HIGHLIGHTS = "Editoriale / Highlights"
 
     private val leadingTagRegex = Regex(
         """^(?:⚽|🟥|🟨|🔄|❌|▶️|⏸️|🏁|⏱️|🎯|★|⭐|\s)*(?:gol!?|goal!?|rete!?|live|var|ft|ht|rig|pen|espulsione|cartellino\s+rosso|red\s+card|ammonizione|cartellino\s+giallo|yellow\s+card|doppio\s+giallo|second\s+yellow|sostituzione|cambio|substitution|calcio\s+d['’]?inizio|kick[\s-]?off|intervallo|fine\s+partita|risultato\s+finale|finale|full[\s-]?time|half[\s-]?time|inizio\s+2°?\s*tempo|second\s+half)\s*[:\-–—!]?\s*""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val lineupSignalRegex = Regex(
+        """\b(?:formazioni|formazione(?:\s+(?:iniziale|ufficiale))?|sono\s+disponibili|starting\s+xi|line[\s-]?ups?|on\s+the\s+bench|in\s+panchina)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val editorialPromoRegex = Regex(
+        """\b(?:highlights?|pagelle|tabellino|cronaca\s+live|dove\s+vedere|video\s+gol|intervista|conferenza)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val liveEventIndicatorRegex = Regex(
+        """⚽|🟥|🟨|🔄|❌|\bgol!?|\bgoal!?|\brete!?|\bammoniz\w*|\bespuls\w*|\bcartellino\s+(?:giallo|rosso)|\bfinale\b|\bintervallo\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val lineupSuffixStripRegex = Regex(
+        """\s*(?:[★⭐].*|(?:le\s+)?formazion[ei]\b.*|starting\s+xi\b.*|line[\s-]?ups?\b.*|sono\s+disponibili\b.*)$""",
         RegexOption.IGNORE_CASE
     )
 
@@ -152,67 +174,40 @@ object DirettaNotificationParser {
             .filter { it.isNotBlank() }
             .distinct()
 
-        if (textLines.isNotEmpty()) {
-            val lineOutcomes = ArrayList<String>(textLines.size + 1)
-            val validUpdates = ArrayList<ParsedMatchUpdate>()
-            var firstIgnoreReason: String? = null
-            val seenPairs = HashSet<String>()
+        // Always split multiline bigText/text into lines so Diretta stacked notifications
+        // can be parsed line-by-line even when EXTRA_TEXT_LINES is empty.
+        val effectiveLines: List<String> = when {
+            textLines.isNotEmpty() -> textLines.map { it.trim() }.filter { it.isNotBlank() }
+            bigText.contains('\n') -> bigText.split('\n').map { it.trim() }.filter { it.isNotBlank() }
+            text.contains('\n') -> text.split('\n').map { it.trim() }.filter { it.isNotBlank() }
+            else -> emptyList()
+        }
 
-            textLines.forEachIndexed { idx, line ->
-                val (parsed, reason) = parseSingleSegmentWithReason(
-                    header = line,
-                    body = subText,
+        if (effectiveLines.isNotEmpty()) {
+            val titleExt = extractTeamsAndScore(cleanTitle)
+            val isSingleMatchStacked = titleExt != null && !linesContainDistinctMatch(titleExt, effectiveLines)
+            if (isSingleMatchStacked) {
+                return parseSingleMatchStackedNotification(
+                    cleanTitle = cleanTitle,
+                    titleExt = titleExt!!,
+                    lines = effectiveLines,
+                    subText = subText,
                     existingMatches = existingMatches
                 )
-                if (parsed != null) {
-                    val pairKey = "${TeamAliasRegistry.canonicalMatchSlug(parsed.homeTeam)}__${TeamAliasRegistry.canonicalMatchSlug(parsed.awayTeam)}"
-                    seenPairs.add(pairKey)
-                    validUpdates.add(parsed)
-                    lineOutcomes.add("L${idx + 1} [OK -> ${parsed.eventType.name} ${parsed.homeTeam} ${parsed.homeScore}-${parsed.awayScore} ${parsed.awayTeam}]: $line")
-                } else {
-                    if (firstIgnoreReason == null && reason != null) {
-                        firstIgnoreReason = reason
-                    }
-                    val detailReason = classifyDiscardDetail(line, reason)
-                    lineOutcomes.add("L${idx + 1} [$detailReason]: $line")
-                }
             }
-
-            // Controlla eventuale evento anche su titolo/body se non è solo intestazione summary
-            val headerAndBody = (listOf(cleanTitle) + bodyCandidates).filter { it.isNotBlank() }.joinToString(" ")
-            if (cleanTitle.isNotBlank() && !containsBlockedLineupOrPromo(headerAndBody)) {
-                val combinedBody = bodyCandidates.joinToString(" • ")
-                val (singleHeader, _) = parseSingleSegmentWithReason(
-                    header = cleanTitle,
-                    body = combinedBody,
-                    existingMatches = existingMatches
-                )
-                if (singleHeader != null) {
-                    val pairKey = "${TeamAliasRegistry.canonicalMatchSlug(singleHeader.homeTeam)}__${TeamAliasRegistry.canonicalMatchSlug(singleHeader.awayTeam)}"
-                    if (seenPairs.add(pairKey)) {
-                        validUpdates.add(singleHeader)
-                    }
-                }
-            }
-
-            if (validUpdates.isNotEmpty()) {
-                return NotificationParseReport(
-                    updates = validUpdates,
-                    ignoreReason = null,
-                    lineOutcomes = lineOutcomes
-                )
-            }
-            return NotificationParseReport(
-                updates = emptyList(),
-                ignoreReason = firstIgnoreReason ?: IGNORE_REASON_PREMATCH_OR_RATING,
-                lineOutcomes = lineOutcomes
+            return parseInboxGroupNotification(
+                cleanTitle = cleanTitle,
+                bodyCandidates = bodyCandidates,
+                lines = effectiveLines,
+                subText = subText,
+                existingMatches = existingMatches
             )
         }
 
         val fullNotificationText = (listOf(cleanTitle) + bodyCandidates)
             .filter { it.isNotBlank() }
             .joinToString(" ")
-        if (containsBlockedLineupOrPromo(fullNotificationText)) {
+        if (containsBlockedLineupOrPromo(fullNotificationText) || containsEditorialOrArticlePromo(fullNotificationText)) {
             return NotificationParseReport(emptyList(), IGNORE_REASON_PREMATCH_OR_RATING)
         }
 
@@ -229,6 +224,265 @@ object DirettaNotificationParser {
         }
     }
 
+    private fun linesContainDistinctMatch(titleExt: TeamScoreExtraction, lines: List<String>): Boolean {
+        val titleHomeSlug = TeamAliasRegistry.canonicalMatchSlug(titleExt.homeTeam)
+        val titleAwaySlug = TeamAliasRegistry.canonicalMatchSlug(titleExt.awayTeam)
+        for (line in lines) {
+            if (containsBlockedLineupOrPromo(line) || containsEditorialOrArticlePromo(line)) continue
+            val cand = extractTeamsAndScore(line) ?: continue
+            val cHome = TeamAliasRegistry.canonicalMatchSlug(cand.homeTeam)
+            val cAway = TeamAliasRegistry.canonicalMatchSlug(cand.awayTeam)
+            if (cHome != titleHomeSlug || cAway != titleAwaySlug) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun parseSingleMatchStackedNotification(
+        cleanTitle: String,
+        titleExt: TeamScoreExtraction,
+        lines: List<String>,
+        subText: String,
+        existingMatches: Collection<LiveMatch>
+    ): NotificationParseReport {
+        val lineOutcomes = ArrayList<String>(lines.size)
+        val parsedTopDown = ArrayList<ParsedMatchUpdate>(lines.size)
+        var firstIgnoreReason: String? = null
+        val prevMatch = findMatchingExisting(titleExt.homeTeam, titleExt.awayTeam, existingMatches)
+        val baseTeamHeader = "${titleExt.homeTeam} - ${titleExt.awayTeam}"
+        val metaText = listOf(cleanTitle, subText).filter { it.isNotBlank() }.joinToString(" • ")
+        val (titleCompName, titleCompAccent) = extractCompetition(metaText)
+        val titleRound = extractMatchdayOrRound(metaText)
+
+        lines.forEachIndexed { idx, line ->
+            if (containsBlockedLineupOrPromo(line)) {
+                val detailReason = classifyDiscardDetail(line, IGNORE_REASON_PREMATCH_OR_RATING)
+                lineOutcomes.add("L${idx + 1} [$detailReason]: $line")
+                if (firstIgnoreReason == null) firstIgnoreReason = IGNORE_REASON_PREMATCH_OR_RATING
+                return@forEachIndexed
+            }
+            if (containsEditorialOrArticlePromo(line)) {
+                lineOutcomes.add("L${idx + 1} [$IGNORE_REASON_EDITORIAL_HIGHLIGHTS]: $line")
+                return@forEachIndexed
+            }
+
+            val lineHasTeams = extractTeamsAndScore(line) != null
+            val segHeader = if (lineHasTeams) line else baseTeamHeader
+            val segBody = if (lineHasTeams) "" else line
+            // Pass existingMatches only when rating+Finale needs tracked-match check;
+            // otherwise pass emptyList() so older goals (e.g. [1]-0) never regress vs 2-0/3-0 and trigger VAR_DISALLOWED.
+            val segExisting = if (ratingOrAwardRegex.containsMatchIn(line) && prevMatch != null) {
+                listOf(prevMatch)
+            } else {
+                emptyList()
+            }
+
+            val (parsedRaw, reason) = parseSingleSegmentWithReason(
+                header = segHeader,
+                body = segBody,
+                existingMatches = segExisting
+            )
+
+            if (parsedRaw != null) {
+                val resolvedHomeScore = if (parsedRaw.hasExplicitScore) parsedRaw.homeScore else (titleExt.homeScore ?: parsedRaw.homeScore)
+                val resolvedAwayScore = if (parsedRaw.hasExplicitScore) parsedRaw.awayScore else (titleExt.awayScore ?: parsedRaw.awayScore)
+                val resolvedExplicit = parsedRaw.hasExplicitScore || (titleExt.homeScore != null && titleExt.awayScore != null)
+                val finalCompName = parsedRaw.competitionName.ifBlank { titleCompName }
+                val finalRound = parsedRaw.matchdayOrRound.ifBlank { titleRound }
+                val finalAccent = if (parsedRaw.competitionName.isNotBlank()) parsedRaw.competitionAccentHex else titleCompAccent
+                val enriched = parsedRaw.copy(
+                    homeScore = resolvedHomeScore,
+                    awayScore = resolvedAwayScore,
+                    hasExplicitScore = resolvedExplicit,
+                    competitionName = finalCompName,
+                    matchdayOrRound = finalRound,
+                    competitionAccentHex = finalAccent,
+                    rawSummary = "$baseTeamHeader • $line"
+                )
+                parsedTopDown.add(enriched)
+                lineOutcomes.add("L${idx + 1} [OK -> ${enriched.eventType.name} ${enriched.homeTeam} ${enriched.homeScore}-${enriched.awayScore} ${enriched.awayTeam}]: $line")
+            } else {
+                if (firstIgnoreReason == null && reason != null) {
+                    firstIgnoreReason = reason
+                }
+                val detailReason = classifyDiscardDetail(line, reason)
+                lineOutcomes.add("L${idx + 1} [$detailReason]: $line")
+            }
+        }
+
+        if (parsedTopDown.isEmpty()) {
+            return NotificationParseReport(
+                updates = emptyList(),
+                ignoreReason = firstIgnoreReason ?: IGNORE_REASON_PREMATCH_OR_RATING,
+                lineOutcomes = lineOutcomes
+            )
+        }
+
+        // Anti-resurrection rule: if the newest event on a stacked notification is FULLTIME
+        // and the match is NOT currently tracked, ignore the entire notification so old results
+        // never create or flash dead matches in the island pill.
+        if (parsedTopDown.first().eventType == MatchEventType.FULLTIME && prevMatch == null) {
+            return NotificationParseReport(
+                updates = emptyList(),
+                ignoreReason = IGNORE_REASON_ALREADY_FINISHED,
+                lineOutcomes = lineOutcomes
+            )
+        }
+
+        // Deduplicate identical lines and return in chronological order (oldest -> newest)
+        // so sequential ingestion populates every scorer and ends with the latest score/period.
+        val distinctChronological = parsedTopDown
+            .asReversed()
+            .distinctBy { u ->
+                "${u.eventType.name}|${u.eventSide.name}|${u.minute}|${u.addedMinute}|${u.homeScore}-${u.awayScore}|${u.scorerOrDetail}"
+            }
+
+        return NotificationParseReport(
+            updates = distinctChronological,
+            ignoreReason = null,
+            lineOutcomes = lineOutcomes
+        )
+    }
+
+    private fun parseInboxGroupNotification(
+        cleanTitle: String,
+        bodyCandidates: List<String>,
+        lines: List<String>,
+        subText: String,
+        existingMatches: Collection<LiveMatch>
+    ): NotificationParseReport {
+        val lineOutcomes = ArrayList<String>(lines.size + 1)
+        val validUpdates = ArrayList<ParsedMatchUpdate>()
+        var firstIgnoreReason: String? = null
+        val seenPairs = HashSet<String>()
+
+        lines.forEachIndexed { idx, line ->
+            if (containsBlockedLineupOrPromo(line)) {
+                val detailReason = classifyDiscardDetail(line, IGNORE_REASON_PREMATCH_OR_RATING)
+                lineOutcomes.add("L${idx + 1} [$detailReason]: $line")
+                if (firstIgnoreReason == null) firstIgnoreReason = IGNORE_REASON_PREMATCH_OR_RATING
+                return@forEachIndexed
+            }
+            if (containsEditorialOrArticlePromo(line)) {
+                lineOutcomes.add("L${idx + 1} [$IGNORE_REASON_EDITORIAL_HIGHLIGHTS]: $line")
+                return@forEachIndexed
+            }
+
+            val (parsed, reason) = parseSingleSegmentWithReason(
+                header = line,
+                body = subText,
+                existingMatches = existingMatches
+            )
+            if (parsed != null) {
+                val pairKey = "${TeamAliasRegistry.canonicalMatchSlug(parsed.homeTeam)}__${TeamAliasRegistry.canonicalMatchSlug(parsed.awayTeam)}"
+                seenPairs.add(pairKey)
+                validUpdates.add(parsed)
+                lineOutcomes.add("L${idx + 1} [OK -> ${parsed.eventType.name} ${parsed.homeTeam} ${parsed.homeScore}-${parsed.awayScore} ${parsed.awayTeam}]: $line")
+            } else {
+                if (firstIgnoreReason == null && reason != null) {
+                    firstIgnoreReason = reason
+                }
+                val detailReason = classifyDiscardDetail(line, reason)
+                lineOutcomes.add("L${idx + 1} [$detailReason]: $line")
+            }
+        }
+
+        // Check title fallback for single-summary header not yet seen
+        val firstEventLine = lines.firstOrNull { !containsBlockedLineupOrPromo(it) && !containsEditorialOrArticlePromo(it) }.orEmpty()
+        if (cleanTitle.isNotBlank() &&
+            !containsBlockedLineupOrPromo(cleanTitle) &&
+            !containsEditorialOrArticlePromo(cleanTitle)
+        ) {
+            val (singleHeader, _) = parseSingleSegmentWithReason(
+                header = cleanTitle,
+                body = firstEventLine.ifBlank { bodyCandidates.firstOrNull().orEmpty() },
+                existingMatches = existingMatches
+            )
+            if (singleHeader != null) {
+                val pairKey = "${TeamAliasRegistry.canonicalMatchSlug(singleHeader.homeTeam)}__${TeamAliasRegistry.canonicalMatchSlug(singleHeader.awayTeam)}"
+                if (seenPairs.add(pairKey)) {
+                    validUpdates.add(singleHeader)
+                }
+            }
+        }
+
+        if (validUpdates.isNotEmpty()) {
+            return NotificationParseReport(
+                updates = validUpdates,
+                ignoreReason = null,
+                lineOutcomes = lineOutcomes
+            )
+        }
+        return NotificationParseReport(
+            updates = emptyList(),
+            ignoreReason = firstIgnoreReason ?: IGNORE_REASON_PREMATCH_OR_RATING,
+            lineOutcomes = lineOutcomes
+        )
+    }
+
+    /**
+     * Extracts (homeTeam, awayTeam) pairs from lineup notifications (single or grouped InboxStyle)
+     * so [PendingKickoffScheduler] can arm an automatic 1' kickoff sync via ESPN.
+     */
+    fun extractLineupMatchesForKickoff(
+        title: String,
+        bigText: String = "",
+        text: String = "",
+        textLines: List<String> = emptyList()
+    ): List<Pair<String, String>> {
+        val cleanTitle = title.trim()
+        val effectiveLines: List<String> = when {
+            textLines.isNotEmpty() -> textLines.map { it.trim() }.filter { it.isNotBlank() }
+            bigText.contains('\n') -> bigText.split('\n').map { it.trim() }.filter { it.isNotBlank() }
+            text.contains('\n') -> text.split('\n').map { it.trim() }.filter { it.isNotBlank() }
+            else -> emptyList()
+        }
+
+        val pairs = LinkedHashSet<Pair<String, String>>()
+        val titleTeams = extractTeamsFromLineupSegment(cleanTitle)
+
+        if (effectiveLines.isNotEmpty()) {
+            for (line in effectiveLines) {
+                val normalized = NotificationTextExtractor.normalizeForKeywordFilter(line)
+                if (!lineupSignalRegex.containsMatchIn(line) && !lineupSignalRegex.containsMatchIn(normalized)) {
+                    continue
+                }
+                if (ratingOrAwardRegex.containsMatchIn(normalized)) continue
+                val lineTeams = extractTeamsFromLineupSegment(line) ?: titleTeams
+                if (lineTeams != null) {
+                    pairs.add(lineTeams)
+                }
+            }
+            return pairs.toList()
+        }
+
+        val combined = listOf(cleanTitle, bigText, text).filter { it.isNotBlank() }.joinToString(" ")
+        val normalizedAll = NotificationTextExtractor.normalizeForKeywordFilter(combined)
+        if ((lineupSignalRegex.containsMatchIn(combined) || lineupSignalRegex.containsMatchIn(normalizedAll)) &&
+            !ratingOrAwardRegex.containsMatchIn(normalizedAll) &&
+            titleTeams != null
+        ) {
+            pairs.add(titleTeams)
+        }
+        return pairs.toList()
+    }
+
+    private fun extractTeamsFromLineupSegment(segment: String): Pair<String, String>? {
+        if (segment.isBlank()) return null
+        val stripped = lineupSuffixStripRegex.replace(segment.trim(), "").trim()
+        val ext = extractTeamsAndScore(stripped) ?: return null
+        if (looksLikeGenericPhrase(ext.homeTeam, ext.awayTeam)) return null
+        return ext.homeTeam to ext.awayTeam
+    }
+
+    private fun containsEditorialOrArticlePromo(rawText: String): Boolean {
+        if (rawText.isBlank()) return false
+        if (editorialPromoRegex.containsMatchIn(rawText)) return true
+        val pipeCount = rawText.count { it == '|' }
+        return pipeCount >= 2 && !liveEventIndicatorRegex.containsMatchIn(rawText)
+    }
+
     private fun containsBlockedLineupOrPromo(rawText: String): Boolean {
         if (rawText.isBlank()) return false
         val normalized = NotificationTextExtractor.normalizeForKeywordFilter(rawText)
@@ -239,6 +493,8 @@ object DirettaNotificationParser {
     internal fun classifyDiscardDetail(rawText: String, parserReason: String?): String {
         val lower = NotificationTextExtractor.normalizeForKeywordFilter(rawText)
         return when {
+            parserReason == IGNORE_REASON_ALREADY_FINISHED -> "Già terminata"
+            containsEditorialOrArticlePromo(rawText) -> IGNORE_REASON_EDITORIAL_HIGHLIGHTS
             Regex("""\b(?:formazion[ei]|sono\s+disponibili|line[\s-]?ups?|starting\s+xi|in\s+panchina|non\s+convocat)\b""", RegexOption.IGNORE_CASE).containsMatchIn(lower) -> "Formazione"
             ratingOrAwardRegex.containsMatchIn(lower) -> "Voto"
             parserReason == IGNORE_REASON_PREMATCH_OR_RATING || containsBlockedLineupOrPromo(rawText) -> "Pre-partita / Formazione / Voto"
@@ -870,14 +1126,20 @@ object DirettaNotificationParser {
             cleaned = cleaned.replace(Regex("""[⚽🟥🟨🔄❌▶️⏸️🏁⏱️🎯★⭐]"""), "")
             cleaned = cleaned.replace(
                 Regex(
-                    """\b(?:gol!?|goal!?|rete!?|espulsione|cartellino\s+rosso|red\s+card|sent\s+off|ammonizione|cartellino\s+giallo|yellow\s+card|booked|doppio\s+giallo|second\s+yellow|sostituzione|sostituito|entra\s+in\s+campo|esce\s+dal\s+campo|cambio|substitution|substituted|subbed|gol\s+annullato|annullato|disallowed|no\s+goal|var|calcio\s+d['’]?inizio|kick[\s-]?off|fine\s+1°?\s*tempo|intervallo|half[\s-]?time|inizio\s+2°?\s*tempo|second\s+half|fine\s+partita|risultato\s+finale|finale|finished|d\.c\.r\.|d\.t\.s\.|dopo\s+t\.s\.|dopo\s+i\s+rigori|after\s+penalties|full[\s-]?time|tempi\s+supplementari|extra\s+time|calci\s+di\s+rigore|penalties|live)\b""",
+                    """\b(?:gol!?|goal!?|rete!?|espulsion[ei]|espuls[oa]|cartellino\s+rosso|red\s+card|sent\s+off|ammonizion[ei]|ammonit[oa]|cartellino\s+giallo|yellow\s+card|booked|doppio\s+giallo|second\s+yellow|sostituzione|sostituito|entra\s+in\s+campo|esce\s+dal\s+campo|cambio|substitution|substituted|subbed|gol\s+annullato|annullato|disallowed|no\s+goal|var|calcio\s+d['’]?inizio|kick[\s-]?off|fine\s+1°?\s*tempo|intervallo|half[\s-]?time|inizio\s+2°?\s*tempo|second\s+half|fine\s+partita|risultato\s+finale|finale|finished|d\.c\.r\.|d\.t\.s\.|dopo\s+t\.s\.|dopo\s+i\s+rigori|after\s+penalties|full[\s-]?time|tempi\s+supplementari|extra\s+time|calci\s+di\s+rigore|penalties|live)\b""",
                     RegexOption.IGNORE_CASE
                 ),
                 ""
             )
             cleaned = cleaned.replace(Regex("""\(\s*\)"""), "")
+            val keepInitialPeriod = Regex(""".*\s[A-Za-z]\.$""").matches(
+                cleaned.replace(Regex("""\s+"""), " ").trim()
+            )
             cleaned = cleaned.replace(Regex("""\s+"""), " ")
-                .trim(' ', ':', '-', '–', '—', '•', ',', '.', '!', '?', '(', ')', '[', ']', '★', '⭐')
+                .trim(' ', ':', '-', '–', '—', '•', ',', '!', '?', '(', ')', '[', ']', '★', '⭐')
+            if (!keepInitialPeriod) {
+                cleaned = cleaned.trimEnd('.').trim()
+            }
         }
 
         val hasPenaltyTag = Regex("""\((?:rig\.?|pen\.?)\)|\brigore\b|\bpenalty\b""", RegexOption.IGNORE_CASE)
@@ -920,13 +1182,13 @@ object DirettaNotificationParser {
                 if (sideTeam.isNotBlank()) "Rigore VAR $sideTeam" else "Rigore confermato (VAR)"
             }
             MatchEventType.YELLOW_CARD -> {
-                if (cleaned.length >= 2) "Ammonito $cleaned" else if (sideTeam.isNotBlank()) "Cartellino giallo $sideTeam" else "Cartellino giallo"
+                if (cleaned.length >= 2) cleaned else if (sideTeam.isNotBlank()) "Cartellino giallo ($sideTeam)" else "Cartellino giallo"
             }
             MatchEventType.DOUBLE_YELLOW -> {
-                if (cleaned.length >= 2) "Doppio giallo $cleaned" else if (sideTeam.isNotBlank()) "Doppio giallo $sideTeam" else "Doppio giallo"
+                if (cleaned.length >= 2) cleaned else if (sideTeam.isNotBlank()) "Doppio giallo ($sideTeam)" else "Doppio giallo"
             }
             MatchEventType.RED_CARD -> {
-                if (cleaned.length >= 2) "Espulsione $cleaned" else if (sideTeam.isNotBlank()) "Espulsione $sideTeam" else "Cartellino rosso"
+                if (cleaned.length >= 2) cleaned else if (sideTeam.isNotBlank()) "Cartellino rosso ($sideTeam)" else "Cartellino rosso"
             }
             MatchEventType.SUBSTITUTION -> {
                 if (cleaned.length >= 2) "Cambio: $cleaned" else if (sideTeam.isNotBlank()) "Sostituzione $sideTeam" else "Sostituzione"

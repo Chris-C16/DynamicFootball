@@ -71,12 +71,29 @@ object NotificationTextExtractor {
             cs?.toString()?.trim()?.takeIf { it.isNotBlank() }
         }.orEmpty()
 
+        // If bigText or text contains newlines (Diretta stacked notifications), split into lines
+        // so the parser can process each line independently (newest event first).
+        val effectiveLines = when {
+            lines.isNotEmpty() -> lines
+            bigText.contains('\n') -> {
+                bigText.split('\n')
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+            }
+            text.contains('\n') -> {
+                text.split('\n')
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+            }
+            else -> emptyList()
+        }
+
         return ExtractedNotificationText(
             title = title,
             bigText = bigText,
             text = text,
             subText = subText,
-            textLines = lines
+            textLines = effectiveLines
         )
     }
 }
