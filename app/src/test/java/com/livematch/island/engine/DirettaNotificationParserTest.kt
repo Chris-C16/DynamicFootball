@@ -583,4 +583,78 @@ class DirettaNotificationParserTest {
         assertEquals(MatchEventType.GOAL, scoredPen.eventType)
         assertEquals(EventSide.HOME, scoredPen.eventSide)
     }
+
+    @Test
+    fun `parses single-line bracket goal without minute on HT and auto-transitions to SECOND_HALF`() {
+        val torinoHt = existingMatch(
+            home = "Torino",
+            away = "Lazio",
+            homeScore = 0,
+            awayScore = 2,
+            period = MatchPeriod.HALF_TIME
+        )
+        val res = DirettaNotificationParser.parseNotification(
+            title = "Diretta",
+            text = "Torino - Lazio ⚽ Gol! [1] - 2",
+            existingMatches = listOf(torinoHt)
+        )
+        assertEquals(1, res.size)
+        val u = res.first()
+        assertEquals("Torino", u.homeTeam)
+        assertEquals("Lazio", u.awayTeam)
+        assertEquals(1, u.homeScore)
+        assertEquals(2, u.awayScore)
+        assertEquals(MatchEventType.GOAL, u.eventType)
+        assertEquals(EventSide.HOME, u.eventSide)
+        assertEquals(MatchPeriod.SECOND_HALF, u.period)
+        assertEquals(46, u.minute)
+    }
+
+    @Test
+    fun `parses 3-line InboxStyle group filtering only lineup line and preserving both valid matches`() {
+        val report = DirettaNotificationParser.parseNotificationWithReport(
+            title = "Diretta",
+            text = "3 nuovi aggiornamenti",
+            textLines = listOf(
+                "Torino - Lazio ⚽ Gol! [1] - 2",
+                "Charlotte - Chicago Fire ★ Lewandowski R. è nella formazione iniziale",
+                "Frosinone - Parma 3 - 0 Frosinone, Bobc..."
+            )
+        )
+        assertEquals(2, report.updates.size)
+        val torino = report.updates[0]
+        assertEquals("Torino", torino.homeTeam)
+        assertEquals("Lazio", torino.awayTeam)
+        assertEquals(1, torino.homeScore)
+        assertEquals(2, torino.awayScore)
+        assertEquals(EventSide.HOME, torino.eventSide)
+        assertEquals(MatchEventType.GOAL, torino.eventType)
+
+        val frosinone = report.updates[1]
+        assertEquals("Frosinone", frosinone.homeTeam)
+        assertEquals("Parma", frosinone.awayTeam)
+        assertEquals(3, frosinone.homeScore)
+        assertEquals(0, frosinone.awayScore)
+        assertTrue(report.lineOutcomes.size == 3)
+        assertTrue(report.lineOutcomes[1].contains(DirettaNotificationParser.IGNORE_REASON_PREMATCH_OR_RATING))
+
+        // Group 2: instant goal with minute and scorer + blocked lineup line
+        val group2 = DirettaNotificationParser.parseNotificationWithReport(
+            title = "Diretta",
+            textLines = listOf(
+                "Guidonia - Campobasso ⚽ 75' Gol! [3] - 0 Marcatore",
+                "Frosinone - Parma Le Formazioni sono disponibili."
+            )
+        )
+        assertEquals(1, group2.updates.size)
+        val guidonia = group2.updates.first()
+        assertEquals("Guidonia", guidonia.homeTeam)
+        assertEquals("Campobasso", guidonia.awayTeam)
+        assertEquals(3, guidonia.homeScore)
+        assertEquals(0, guidonia.awayScore)
+        assertEquals(75, guidonia.minute)
+        assertEquals(EventSide.HOME, guidonia.eventSide)
+        assertEquals(MatchEventType.GOAL, guidonia.eventType)
+        assertTrue(guidonia.scorerOrDetail.contains("Marcatore"))
+    }
 }

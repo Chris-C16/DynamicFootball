@@ -160,8 +160,13 @@ class DirettaListenerService : NotificationListenerService() {
             .filter { sbn ->
                 val notif = sbn.notification ?: return@filter false
                 val pkg = sbn.packageName.orEmpty()
-                !NotificationTextExtractor.shouldIgnoreNotification(notif.flags, pkg, packageName) &&
-                    SourceAppMatcher.isSupportedSourcePackage(pkg, pkgFilter)
+                val extracted = NotificationTextExtractor.extractFromNotification(notif)
+                !NotificationTextExtractor.shouldIgnoreNotification(
+                    notificationFlags = notif.flags,
+                    packageName = pkg,
+                    ownPackageName = packageName,
+                    hasTextLines = extracted.textLines.isNotEmpty()
+                ) && SourceAppMatcher.isSupportedSourcePackage(pkg, pkgFilter)
             }
             .sortedBy { it.postTime }
 
@@ -196,8 +201,15 @@ class DirettaListenerService : NotificationListenerService() {
     private fun processIncomingStatusBarNotification(sbn: StatusBarNotification, fromActiveScan: Boolean) {
         val notif = sbn.notification ?: return
         val pkg = sbn.packageName.orEmpty()
+        val extracted = NotificationTextExtractor.extractFromNotification(notif)
 
-        if (NotificationTextExtractor.shouldIgnoreNotification(notif.flags, pkg, packageName)) {
+        if (NotificationTextExtractor.shouldIgnoreNotification(
+                notificationFlags = notif.flags,
+                packageName = pkg,
+                ownPackageName = packageName,
+                hasTextLines = extracted.textLines.isNotEmpty()
+            )
+        ) {
             return
         }
 
@@ -205,7 +217,6 @@ class DirettaListenerService : NotificationListenerService() {
             return
         }
 
-        val extracted = NotificationTextExtractor.extractFromNotification(notif)
         val nowMs = System.currentTimeMillis()
         val parseReport = DirettaNotificationParser.parseNotificationWithReport(
             title = extracted.title,
@@ -216,20 +227,33 @@ class DirettaListenerService : NotificationListenerService() {
             existingMatches = MatchStateRepository.getSnapshotMatches().filter { !it.isDemo }
         )
         val parsedUpdates = parseReport.updates
+        val deduplicatedUpdates = if (fromActiveScan) {
+            parsedUpdates
+        } else {
+            parsedUpdates.filter { u ->
+                RecentNotificationDeduplicator.shouldProcessLine(u.rawSummary, nowMs)
+            }
+        }
 
-        val filteredUpdates = parsedUpdates.filter { u ->
+        val filteredUpdates = deduplicatedUpdates.filter { u ->
             AppPreferences.matchesFavoriteFilter(u.homeTeam, u.awayTeam)
         }
 
+        val lineTrace = if (parseReport.lineOutcomes.isNotEmpty()) {
+            " | Lines=[${parseReport.lineOutcomes.joinToString(" ; ")}]"
+        } else {
+            ""
+        }
         val outcomeSummary = when {
-            parsedUpdates.isEmpty() -> parseReport.ignoreReason ?: "Ignorata (non riconosciuta come evento partita)"
-            filteredUpdates.isEmpty() -> "Filtrata (non presente in 'Le mie Squadre')"
+            parsedUpdates.isEmpty() -> (parseReport.ignoreReason ?: "Ignorata (non riconosciuta come evento partita)") + lineTrace
+            deduplicatedUpdates.isEmpty() -> "Deduplicata (già elaborata negli ultimi 15s)$lineTrace"
+            filteredUpdates.isEmpty() -> "Filtrata (non presente in 'Le mie Squadre')$lineTrace"
             else -> filteredUpdates.joinToString(" | ") { u ->
                 val minStr = u.minute?.let { m ->
                     if (u.addedMinute > 0) "$m+${u.addedMinute}'" else "$m'"
                 }.orEmpty()
                 "${u.eventType.name} [${u.eventSide.name}] ${u.homeTeam} ${u.homeScore}-${u.awayScore} ${u.awayTeam} $minStr (${u.scorerOrDetail})"
-            }
+            } + lineTrace
         }
 
         MatchStateRepository.recordRawNotificationLog(
@@ -238,7 +262,7 @@ class DirettaListenerService : NotificationListenerService() {
                 packageName = if (fromActiveScan) "$pkg (Tendina)" else pkg,
                 title = extracted.title,
                 text = extracted.orderedPrimaryBodyCandidates().firstOrNull().orEmpty(),
-                details = extracted.compactSummaryForLog(),
+                details = "flags=${notif.flags}; ${extracted.compactSummaryForLog()}",
                 parseOutcome = outcomeSummary
             )
         )

@@ -16,9 +16,12 @@ import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.livematch.island.AppPreferences
+import com.livematch.island.crests.CompetitionLogoRepository
+import com.livematch.island.crests.LiveScoreboardClient
 import com.livematch.island.crests.TeamCrestRepository
 import com.livematch.island.engine.MatchClock
 import com.livematch.island.engine.MatchStateRepository
+import com.livematch.island.model.MatchPeriod
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -78,6 +81,7 @@ class MatchIslandForegroundService : Service() {
     private var alarmManager: AlarmManager? = null
     private var syncJob: Job? = null
     private var crestFetchJob: Job? = null
+    private var scoreboardPollJob: Job? = null
     private var isForegroundActive = false
     private var isScreenReceiverRegistered = false
 
@@ -87,9 +91,55 @@ class MatchIslandForegroundService : Service() {
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     performSync(forceFloat = false, isCriticalEvent = true, forceNotify = true)
                     scheduleNextMinuteTick()
+                    val active = MatchStateRepository.getActiveMatch()
+                    if (active != null) {
+                        scheduleScoreboardPollIfNeeded(active, System.currentTimeMillis())
+                    }
                 }
                 Intent.ACTION_SCREEN_OFF -> {
                     handler.removeCallbacks(minuteTickRunnable)
+                    val active = MatchStateRepository.getActiveMatch()
+                    if (active != null) {
+                        scheduleScoreboardPollIfNeeded(active, System.currentTimeMillis())
+                    }
+                }
+            }
+        }
+    }
+
+    private val scoreboardPollRunnable = object : Runnable {
+        override fun run() {
+            val active = MatchStateRepository.getActiveMatch() ?: return
+            val eventId = active.scoreboardEventId?.takeIf { it.isNotBlank() } ?: return
+            if (active.period == MatchPeriod.FULL_TIME) return
+            val now = System.currentTimeMillis()
+            val clock = MatchClock.computeDisplay(active, now)
+            val nearCriticalEnd = (active.period == MatchPeriod.FIRST_HALF && clock.minute >= 44) ||
+                clock.minute >= 89
+            if (!isScreenInteractive() && !nearCriticalEnd) {
+                return
+            }
+
+            scoreboardPollJob?.cancel()
+            scoreboardPollJob = serviceScope.launch(Dispatchers.IO) {
+                val updatedCandidate = LiveScoreboardClient.fetchSingleEventUpdate(active.scoreboardLeagueSlug, eventId)
+                if (updatedCandidate != null) {
+                    val hlMs = AppPreferences.goalHighlightSeconds.value * 1000L
+                    val pollNow = System.currentTimeMillis()
+                    val changed = MatchStateRepository.applyEspnPollUpdate(
+                        matchId = active.id,
+                        candidate = updatedCandidate,
+                        goalHighlightDurationMs = hlMs,
+                        nowMs = pollNow
+                    )
+                    if (changed) {
+                        performSync(forceFloat = false, isCriticalEvent = true, forceNotify = true)
+                        return@launch
+                    }
+                }
+                handler.post {
+                    val curr = MatchStateRepository.getActiveMatch() ?: return@post
+                    scheduleScoreboardPollIfNeeded(curr, System.currentTimeMillis())
                 }
             }
         }
@@ -190,6 +240,7 @@ class MatchIslandForegroundService : Service() {
         }
         syncJob?.cancel()
         crestFetchJob?.cancel()
+        scoreboardPollJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -297,27 +348,34 @@ class MatchIslandForegroundService : Service() {
 
             scheduleHighlightResetIfNeeded(refreshedActive, ts)
             scheduleNextMinuteTick()
+            scheduleScoreboardPollIfNeeded(refreshedActive, ts)
             scheduleNextCleanup(ts)
 
+            val compLogoUrl = refreshedActive.competitionLogoUrl
+            val compLogoReady = compLogoUrl.isNullOrBlank() ||
+                CompetitionLogoRepository.getCachedLogoInstant(applicationContext, refreshedActive.scoreboardLeagueSlug, refreshedActive.competitionName) != null
             val homeReady = TeamCrestRepository.isCrestResolvedOrNegativeCached(applicationContext, refreshedActive.homeTeam)
             val awayReady = TeamCrestRepository.isCrestResolvedOrNegativeCached(applicationContext, refreshedActive.awayTeam)
-            if (!homeReady || !awayReady) {
+            if (!homeReady || !awayReady || !compLogoReady) {
                 val targetMatchId = refreshedActive.id
                 val targetHomeTeam = refreshedActive.homeTeam
                 val targetAwayTeam = refreshedActive.awayTeam
+                val targetSlug = refreshedActive.scoreboardLeagueSlug
+                val targetCompName = refreshedActive.competitionName
                 crestFetchJob?.cancel()
                 crestFetchJob = serviceScope.launch(Dispatchers.IO) {
-                    val (hc, ac) = coroutineScope {
+                    val (hc, ac, compBmp) = coroutineScope {
                         val hDef = async { TeamCrestRepository.getOrFetchCrest(applicationContext, targetHomeTeam) }
                         val aDef = async { TeamCrestRepository.getOrFetchCrest(applicationContext, targetAwayTeam) }
-                        hDef.await() to aDef.await()
+                        val cDef = async { CompetitionLogoRepository.getOrFetchLogo(applicationContext, targetSlug, targetCompName, compLogoUrl) }
+                        Triple(hDef.await(), aDef.await(), cDef.await())
                     }
                     MatchStateRepository.updateTeamCrestColors(
                         matchId = targetMatchId,
                         homeColorHex = hc.dominantColorHex,
                         awayColorHex = ac.dominantColorHex
                     )
-                    if (!hc.isFallbackShield || !ac.isFallbackShield) {
+                    if (!hc.isFallbackShield || !ac.isFallbackShield || compBmp != null) {
                         val nowPost = System.currentTimeMillis()
                         MatchStateRepository.expireAlertsIfNeeded(nowPost)
                         val currentActive = MatchStateRepository.getActiveMatch()
@@ -337,6 +395,21 @@ class MatchIslandForegroundService : Service() {
                 }
             }
         }
+    }
+
+    private fun scheduleScoreboardPollIfNeeded(match: com.livematch.island.model.LiveMatch, nowMs: Long) {
+        handler.removeCallbacks(scoreboardPollRunnable)
+        // Zero polling di rete per partite provenienti solo da Diretta!
+        if (match.scoreboardEventId.isNullOrBlank() || match.period == MatchPeriod.FULL_TIME) return
+        val clock = MatchClock.computeDisplay(match, nowMs)
+        val nearCriticalEnd = (match.period == MatchPeriod.FIRST_HALF && clock.minute >= 44) ||
+            clock.minute >= 89
+        val delayMs = when {
+            isScreenInteractive() -> 35_000L
+            nearCriticalEnd -> 60_000L
+            else -> return
+        }
+        handler.postDelayed(scoreboardPollRunnable, delayMs)
     }
 
     private fun scheduleHighlightResetIfNeeded(match: com.livematch.island.model.LiveMatch, nowMs: Long) {

@@ -265,6 +265,8 @@ object MatchIslandPayloadBuilder {
             teamHighlights.homeText,
             teamHighlights.awayText,
             match.competitionHeaderText(),
+            match.competitionLogoUrl.orEmpty(),
+            match.scoreboardLeagueSlug.orEmpty(),
             match.homeRank?.toString().orEmpty(),
             match.awayRank?.toString().orEmpty(),
             match.isKnockout.toString(),

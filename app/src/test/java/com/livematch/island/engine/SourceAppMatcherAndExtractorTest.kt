@@ -22,12 +22,21 @@ class SourceAppMatcherAndExtractorTest {
     }
 
     @Test
-    fun `ignores group summary and own package notifications`() {
+    fun `ignores empty group summary but keeps group notification when EXTRA_TEXT_LINES is non-empty`() {
         assertTrue(
             NotificationTextExtractor.shouldIgnoreNotification(
                 notificationFlags = Notification.FLAG_GROUP_SUMMARY,
                 packageName = "eu.livesport.Diretta_com",
-                ownPackageName = "com.livematch.island"
+                ownPackageName = "com.livematch.island",
+                hasTextLines = false
+            )
+        )
+        assertFalse(
+            NotificationTextExtractor.shouldIgnoreNotification(
+                notificationFlags = Notification.FLAG_GROUP_SUMMARY,
+                packageName = "eu.livesport.Diretta_com",
+                ownPackageName = "com.livematch.island",
+                hasTextLines = true
             )
         )
         assertTrue(
@@ -44,6 +53,15 @@ class SourceAppMatcherAndExtractorTest {
                 ownPackageName = "com.livematch.island"
             )
         )
+    }
+
+    @Test
+    fun `deduplicates identical Diretta lines inside 15s window without blocking distinct scores`() {
+        RecentNotificationDeduplicator.resetForTests()
+        assertTrue(RecentNotificationDeduplicator.shouldProcessLine("Torino - Lazio ⚽ Gol! [1] - 2", nowMs = 10_000L, windowMs = 15_000L))
+        assertFalse(RecentNotificationDeduplicator.shouldProcessLine("  torino   -  lazio  ⚽ gol! [1] - 2 ", nowMs = 20_000L, windowMs = 15_000L))
+        assertTrue(RecentNotificationDeduplicator.shouldProcessLine("Torino - Lazio ⚽ Gol! 1 - [2]", nowMs = 21_000L, windowMs = 15_000L))
+        assertTrue(RecentNotificationDeduplicator.shouldProcessLine("Torino - Lazio ⚽ Gol! [1] - 2", nowMs = 26_000L, windowMs = 15_000L))
     }
 
     @Test

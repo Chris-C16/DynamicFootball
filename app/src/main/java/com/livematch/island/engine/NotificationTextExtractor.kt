@@ -46,10 +46,11 @@ object NotificationTextExtractor {
     fun shouldIgnoreNotification(
         notificationFlags: Int,
         packageName: String,
-        ownPackageName: String
+        ownPackageName: String,
+        hasTextLines: Boolean = false
     ): Boolean {
         if (packageName.isBlank() || packageName == ownPackageName) return true
-        return (notificationFlags and Notification.FLAG_GROUP_SUMMARY) != 0
+        return (notificationFlags and Notification.FLAG_GROUP_SUMMARY) != 0 && !hasTextLines
     }
 
     fun extractFromNotification(notification: Notification): ExtractedNotificationText {

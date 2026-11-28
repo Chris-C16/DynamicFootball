@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Pausa (HT • Intervallo) -->
+    <path
+        android:fillColor="#FF6366F1"
+        android:pathData="M12,2.5 A9.5,9.5 0 1,1 11.999,2.5 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M8.5,7.5 H11 V16.5 H8.5 Z M13,7.5 H15.5 V16.5 H13 Z" />
+</vector>

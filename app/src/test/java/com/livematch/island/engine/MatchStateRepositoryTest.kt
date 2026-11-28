@@ -453,4 +453,103 @@ class MatchStateRepositoryTest {
         assertEquals(1, updated.match.homeScore)
         assertEquals(1, MatchStateRepository.getSnapshotMatches().size)
     }
+
+    @Test
+    fun `grouped InboxStyle updates HT Torino-Lazio to SECOND_HALF and enriches follow-up scorer without duplicate goal`() {
+        val t0 = 16_000_000L
+        val htInit = DirettaNotificationParser.parseNotification(
+            title = "Torino - Lazio 0:2",
+            text = "HT • Fine 1° tempo"
+        ).first()
+        MatchStateRepository.ingestParsedUpdate(htInit, nowMs = t0)
+
+        val groupUpdates = DirettaNotificationParser.parseNotification(
+            title = "Diretta",
+            textLines = listOf(
+                "Torino - Lazio ⚽ Gol! [1] - 2",
+                "Charlotte - Chicago Fire ★ Lewandowski R. è nella formazione iniziale",
+                "Frosinone - Parma 3 - 0 Frosinone, Bobc..."
+            ),
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        )
+        assertEquals(2, groupUpdates.size)
+        groupUpdates.forEachIndexed { idx, upd ->
+            MatchStateRepository.ingestParsedUpdate(upd, nowMs = t0 + 5_000L + idx * 100L)
+        }
+
+        val all = MatchStateRepository.getSnapshotMatches()
+        assertEquals(2, all.size)
+        val torinoAfterGoal = all.first { it.homeTeam == "Torino" }
+        assertEquals(1, torinoAfterGoal.homeScore)
+        assertEquals(2, torinoAfterGoal.awayScore)
+        assertEquals(MatchPeriod.SECOND_HALF, torinoAfterGoal.period)
+        assertEquals(46, torinoAfterGoal.anchorMinute)
+        assertEquals(2, torinoAfterGoal.timeline.size) // HT + GOAL
+
+        // Follow-up notification 10s later with exact minute & scorer enriches same goal without duplicating it
+        val enrichedGoal = DirettaNotificationParser.parseNotification(
+            title = "Torino - Lazio",
+            text = "⚽ 48' Gol! [1] - 2 Zapata",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).first()
+        val enrichedRes = MatchStateRepository.ingestParsedUpdate(enrichedGoal, nowMs = t0 + 15_000L)
+        assertTrue(enrichedRes.isEnrichmentOnly)
+        assertFalse(enrichedRes.goalHighlightTriggered)
+        assertEquals(48, enrichedRes.match.anchorMinute)
+        assertEquals(2, enrichedRes.match.timeline.size)
+        assertTrue(enrichedRes.match.timeline.first().description.contains("Zapata"))
+    }
+
+    @Test
+    fun `selective poll update transitions manual ESPN match to FULL_TIME and preserves metadata`() {
+        val t0 = 17_000_000L
+        val attachedCandidate = EspnLiveMatchCandidate(
+            espnEventId = "777001",
+            leagueCode = "esp.super_cup",
+            competitionName = "Supercoppa Spagnola",
+            matchdayOrRound = "Finale",
+            competitionAccentHex = "#F59E0B",
+            homeTeam = "Real Madrid",
+            awayTeam = "Barcelona",
+            homeScore = 1,
+            awayScore = 1,
+            minuteDisplay = "88'",
+            minute = 88,
+            addedMinute = 0,
+            period = MatchPeriod.SECOND_HALF,
+            homeRank = null,
+            awayRank = null,
+            isKnockout = true,
+            homeLogoUrl = null,
+            awayLogoUrl = null,
+            homeColorHex = "#FFFFFF",
+            awayColorHex = "#A50044",
+            events = emptyList(),
+            competitionLogoUrl = "https://example.com/supercup-dark.png"
+        )
+        val attached = MatchStateRepository.ingestEspnLiveCandidate(attachedCandidate, nowMs = t0)
+        assertEquals("777001", attached.scoreboardEventId)
+        assertEquals("esp.super_cup", attached.scoreboardLeagueSlug)
+        assertEquals("https://example.com/supercup-dark.png", attached.competitionLogoUrl)
+
+        val pollFullTime = attachedCandidate.copy(
+            homeScore = 2,
+            awayScore = 1,
+            minuteDisplay = "FT",
+            minute = 90,
+            addedMinute = 0,
+            period = MatchPeriod.FULL_TIME,
+            events = listOf(
+                EspnLiveScorer(EventSide.HOME, "90+2'", 92, "Bellingham", isRedCard = false)
+            )
+        )
+        val updatedFlag = MatchStateRepository.applyEspnPollUpdate(attached.id, pollFullTime, nowMs = t0 + 120_000L)
+        assertTrue(updatedFlag)
+        val polled = MatchStateRepository.getActiveMatch()!!
+        assertEquals(MatchPeriod.FULL_TIME, polled.period)
+        assertEquals(2, polled.homeScore)
+        assertEquals(1, polled.awayScore)
+        assertEquals("FT", polled.activeAlertAt(t0 + 121_000L)?.label)
+        assertNotNull(polled.finishedAtMs)
+    }
 }
