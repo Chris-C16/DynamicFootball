@@ -450,7 +450,7 @@ object LeagueStandingsRepository {
             }
 
             val playerName = extractEspnDetailPlayerName(d).ifBlank {
-                if (isGoal) "Gol" else ""
+                if (isGoal) "Gol" else "Panchina"
             }
             val tags = buildString {
                 if (isGoal && d.optBoolean("ownGoal", false)) append(" (Aut.)")
@@ -506,10 +506,17 @@ object LeagueStandingsRepository {
         }
         val rawText = optNonNullString(d, "shortText").ifBlank { optNonNullString(d, "text") }
         if (rawText.isNotBlank()) {
+            val cleanedCoachText = rawText
+                .replace(Regex("""\((?:non\s+dal\s+campo|not\s+on\s+pitch|panchina|allenatore|manager|coach)\)""", RegexOption.IGNORE_CASE), "")
+                .trim()
             Regex("""^(.+?)\s*(?:\([^)]+\))?\s+is\s+shown\s+the\s+(?:yellow|red)\s+card""", RegexOption.IGNORE_CASE)
-                .find(rawText)?.groupValues?.get(1)?.trim()?.takeIf { it.length in 2..40 }?.let { return it }
+                .find(cleanedCoachText)?.groupValues?.get(1)?.trim()?.takeIf { it.length in 2..40 }?.let { return it }
             Regex("""(?:yellow|red)\s+card\s*[:\-–]\s*([^,(]+)""", RegexOption.IGNORE_CASE)
-                .find(rawText)?.groupValues?.get(1)?.trim()?.takeIf { it.length in 2..40 }?.let { return it }
+                .find(cleanedCoachText)?.groupValues?.get(1)?.trim()?.takeIf { it.length in 2..40 }?.let { return it }
+            if (rawText.contains("Non Dal Campo", ignoreCase = true) || rawText.contains("Not on pitch", ignoreCase = true)) {
+                val stripped = cleanedCoachText.replace(Regex("""^\s*(?:🟨|🟥)\s*\d*['’]?\s*"""), "").trim()
+                if (stripped.length in 2..40) return stripped
+            }
         }
         return ""
     }
@@ -546,7 +553,7 @@ object LeagueStandingsRepository {
                 if (it.endsWith("'")) it else "$it'"
             }
             val playerName = extractEspnDetailPlayerName(ev).ifBlank {
-                if (isGoal) "Gol" else ""
+                if (isGoal) "Gol" else "Panchina"
             }
             val tags = buildString {
                 if (isGoal && (ev.optBoolean("ownGoal", false) || typeText.contains("own goal"))) append(" (Aut.)")

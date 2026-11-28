@@ -25,6 +25,8 @@ enum class MatchEventType(
 ) {
     KICKOFF("▶", true),
     GOAL("⚽", true),
+    PENALTY_SCORED("⚽", true),
+    PENALTY_MISSED("❌", true),
     VAR_CHECK("VAR?", true),
     VAR_DISALLOWED("VAR", true),
     PENALTY_AWARDED("PEN!", true),

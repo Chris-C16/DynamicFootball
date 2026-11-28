@@ -60,7 +60,7 @@ object MatchAutoEnricher {
             baseCandidate.competitionLogoUrl == null ||
             baseCandidate.matchdayOrRound.isBlank() ||
             baseCandidate.events.isEmpty() ||
-            baseCandidate.events.any { it.description.isBlank() || it.description == "Gol" }
+            baseCandidate.events.any { it.description.isBlank() || it.description == "Gol" || it.description == "Panchina" }
 
         val summary = if (needsSummary) {
             LiveScoreboardClient.fetchEventSummary(baseCandidate.espnEventId, includeFinished = true)

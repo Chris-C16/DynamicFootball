@@ -123,6 +123,7 @@ object MatchStateRepository {
                 parsed.period != MatchPeriod.FULL_TIME &&
                 parsed.period != MatchPeriod.HALF_TIME &&
                 (parsed.eventType == MatchEventType.GOAL ||
+                    parsed.eventType == MatchEventType.PENALTY_SCORED ||
                     parsed.eventType == MatchEventType.SCORE_UPDATE ||
                     parsed.eventType == MatchEventType.RED_CARD ||
                     parsed.eventType == MatchEventType.DOUBLE_YELLOW)
@@ -170,15 +171,18 @@ object MatchStateRepository {
                 existing?.competitionAccentHex ?: "#38BDF8"
             }
 
-            val cleanDetail = if (parsed.eventType == MatchEventType.GOAL) {
-                sanitizeGoalDescription(parsed.scorerOrDetail, parsed.homeTeam, parsed.awayTeam, parsed.eventSide)
-            } else {
-                parsed.scorerOrDetail
-            }
+            val cleanDetail = EventMerger.sanitizeDescription(
+                parsed.eventType,
+                if (parsed.eventType == MatchEventType.GOAL || parsed.eventType == MatchEventType.PENALTY_SCORED) {
+                    sanitizeGoalDescription(parsed.scorerOrDetail, parsed.homeTeam, parsed.awayTeam, parsed.eventSide)
+                } else {
+                    parsed.scorerOrDetail
+                }
+            )
 
             if (existing == null) {
-                // Anti-resurrection rule: never create a brand-new live match from a FULLTIME notification
-                if (!isDemo && parsed.eventType == MatchEventType.FULLTIME) {
+                // Ignore orphaned timeline-only updates or resurfaced FULLTIME notifications when match is untracked
+                if (parsed.isTimelineOnly || (!isDemo && parsed.eventType == MatchEventType.FULLTIME)) {
                     val ignoredDummy = LiveMatch(
                         id = matchId,
                         homeTeam = parsed.homeTeam,
@@ -204,8 +208,7 @@ object MatchStateRepository {
                 val initHomeColor = CrestBitmapProcessor.deterministicTeamColorHex(parsed.homeTeam)
                 val initAwayColor = CrestBitmapProcessor.deterministicTeamColorHex(parsed.awayTeam)
                 val initTimeline = listOf(
-                    MatchEvent(
-                        id = UUID.randomUUID().toString(),
+                    EventMerger.newEvent(
                         type = parsed.eventType,
                         side = parsed.eventSide,
                         minuteDisplay = minuteLabel,
@@ -238,7 +241,7 @@ object MatchStateRepository {
                     anchorTimestampMs = nowMs,
                     hasExplicitMinute = hasNextExplicitMinute,
                     timeline = initTimeline,
-                    lastGoalSide = if (parsed.eventType == MatchEventType.GOAL) parsed.eventSide else null,
+                    lastGoalSide = if (parsed.eventType == MatchEventType.GOAL || parsed.eventType == MatchEventType.PENALTY_SCORED) parsed.eventSide else null,
                     goalHighlightSide = highlightSide,
                     goalHighlightUntilMs = highlightUntil,
                     activePillAlert = initAlert,
@@ -261,6 +264,37 @@ object MatchStateRepository {
                     isCriticalEvent = parsed.eventType.isCritical,
                     goalHighlightTriggered = highlightSide != null,
                     isEnrichmentOnly = false
+                )
+            }
+
+            // Older stacked line marked timeline-only: merge into cronologia without altering score, clock, phase or alert
+            if (parsed.isTimelineOnly) {
+                val histEv = EventMerger.newEvent(
+                    type = parsed.eventType,
+                    side = parsed.eventSide,
+                    minuteDisplay = minuteLabel,
+                    description = cleanDetail,
+                    timestampMs = nowMs
+                )
+                val mergedTimeline = EventMerger.mergeSingleEvent(existing.timeline, histEv, MAX_TIMELINE_EVENTS)
+                if (mergedTimeline == existing.timeline) {
+                    return IngestResult(
+                        match = existing,
+                        changed = false,
+                        isCriticalEvent = false,
+                        goalHighlightTriggered = false,
+                        isEnrichmentOnly = false
+                    )
+                }
+                val updatedTimelineOnly = existing.copy(timeline = mergedTimeline)
+                matchesMap[matchId] = updatedTimelineOnly
+                emitAndPersistLocked()
+                return IngestResult(
+                    match = updatedTimelineOnly,
+                    changed = true,
+                    isCriticalEvent = false,
+                    goalHighlightTriggered = false,
+                    isEnrichmentOnly = true
                 )
             }
 
@@ -406,47 +440,23 @@ object MatchStateRepository {
                 (parsed.homeScore < existing.homeScore || parsed.awayScore < existing.awayScore)
 
             if (scoreRegressed) {
-                // Stacked older event (e.g. 23' [1]-0 when match is already 2-0/3-0):
-                // never regress live score/clock or re-fire alert; only backfill timeline if missing.
-                val backfillType = parsed.eventType
-                val existingIdx = existing.timeline.indexOfFirst { ex ->
-                    ex.type == backfillType &&
-                        (ex.side == parsed.eventSide || parsed.eventSide == EventSide.NEUTRAL || ex.side == EventSide.NEUTRAL) &&
-                        (parsed.minute != null && minutesWithinTolerance(ex.minuteDisplay, parsed.minute + parsed.addedMinute, 1))
-                }
-                val updatedTimeline = if (existingIdx >= 0) {
-                    val ex = existing.timeline[existingIdx]
-                    val isGenericEx = ex.description.startsWith("Gol", ignoreCase = true) ||
-                        ex.description.isBlank() ||
-                        ex.description.contains("Cartellino", ignoreCase = true)
-                    if (isGenericEx && cleanDetail.isNotBlank() && !cleanDetail.startsWith("Gol", ignoreCase = true)) {
-                        existing.timeline.mapIndexed { idx, item ->
-                            if (idx == existingIdx) item.copy(description = cleanDetail, minuteDisplay = minuteLabel) else item
-                        }
-                    } else {
-                        return IngestResult(
-                            match = existing,
-                            changed = false,
-                            isCriticalEvent = false,
-                            goalHighlightTriggered = false,
-                            isEnrichmentOnly = false
-                        )
-                    }
-                } else {
-                    val backfilledEv = MatchEvent(
-                        id = UUID.randomUUID().toString(),
-                        type = backfillType,
-                        side = parsed.eventSide,
-                        minuteDisplay = minuteLabel,
-                        description = cleanDetail,
-                        timestampMs = nowMs
+                // Stacked older event: backfill into timeline via EventMerger without regressing score/clock
+                val backfilledEv = EventMerger.newEvent(
+                    type = parsed.eventType,
+                    side = parsed.eventSide,
+                    minuteDisplay = minuteLabel,
+                    description = cleanDetail,
+                    timestampMs = nowMs
+                )
+                val updatedTimeline = EventMerger.mergeSingleEvent(existing.timeline, backfilledEv, MAX_TIMELINE_EVENTS)
+                if (updatedTimeline == existing.timeline) {
+                    return IngestResult(
+                        match = existing,
+                        changed = false,
+                        isCriticalEvent = false,
+                        goalHighlightTriggered = false,
+                        isEnrichmentOnly = false
                     )
-                    (existing.timeline + backfilledEv)
-                        .sortedWith(
-                            compareByDescending<MatchEvent> { eventSortOrder(it) }
-                                .thenByDescending { it.timestampMs }
-                        )
-                        .take(MAX_TIMELINE_EVENTS)
                 }
                 val backfilledMatch = existing.copy(timeline = updatedTimeline)
                 matchesMap[matchId] = backfilledMatch
@@ -461,13 +471,10 @@ object MatchStateRepository {
             }
 
             if (sameScore && parsed.minute != null && parsed.eventType != MatchEventType.FULLTIME) {
-                val alreadyInTimeline = existing.timeline.any { ex ->
-                    ex.type == parsed.eventType &&
-                        ex.side == parsed.eventSide &&
-                        minutesWithinTolerance(ex.minuteDisplay, parsed.minute + parsed.addedMinute, tolerance = 1) &&
-                        ex.description.equals(cleanDetail, ignoreCase = true)
-                }
-                if (alreadyInTimeline) {
+                val probe = EventMerger.newEvent(parsed.eventType, parsed.eventSide, minuteLabel, cleanDetail, nowMs)
+                val mergedProbe = EventMerger.mergeSingleEvent(existing.timeline, probe, MAX_TIMELINE_EVENTS)
+                val descUnchanged = mergedProbe.map { it.description to it.minuteDisplay } == existing.timeline.map { it.description to it.minuteDisplay }
+                if (descUnchanged && parsed.minute <= (liveClock?.minute ?: existing.anchorMinute) + 1) {
                     return IngestResult(
                         match = existing,
                         changed = false,
@@ -479,8 +486,9 @@ object MatchStateRepository {
             }
 
             val allowScoreDeltaGoal = parsed.eventType == MatchEventType.GOAL ||
+                parsed.eventType == MatchEventType.PENALTY_SCORED ||
                 parsed.eventType == MatchEventType.SCORE_UPDATE
-            val newGoalTriggered = (parsed.eventType == MatchEventType.GOAL && (scoreIncreased || !withinEnrichmentWindow)) ||
+            val newGoalTriggered = ((parsed.eventType == MatchEventType.GOAL || parsed.eventType == MatchEventType.PENALTY_SCORED) && (scoreIncreased || !withinEnrichmentWindow)) ||
                 (scoreIncreased && allowScoreDeltaGoal)
             val resolvedTimelineType = if (parsed.eventType == MatchEventType.SCORE_UPDATE && scoreIncreased) {
                 MatchEventType.GOAL
@@ -493,27 +501,29 @@ object MatchStateRepository {
                 (existing.timeline.firstOrNull()?.type == null)
 
             val updatedTimeline = if (shouldAddTimelineEvent) {
-                val duplicateTop = existing.timeline.firstOrNull()?.let { top ->
-                    top.type == resolvedTimelineType &&
-                        top.description == cleanDetail &&
-                        (nowMs - top.timestampMs) < GOAL_ENRICHMENT_WINDOW_MS
-                } ?: false
-                if (duplicateTop) {
-                    existing.timeline
-                } else {
-                    val ev = MatchEvent(
-                        id = UUID.randomUUID().toString(),
-                        type = resolvedTimelineType,
-                        side = parsed.eventSide,
-                        minuteDisplay = minuteLabel,
-                        description = cleanDetail,
-                        timestampMs = nowMs
-                    )
-                    (listOf(ev) + existing.timeline).take(MAX_TIMELINE_EVENTS)
-                }
+                val ev = EventMerger.newEvent(
+                    type = resolvedTimelineType,
+                    side = parsed.eventSide,
+                    minuteDisplay = minuteLabel,
+                    description = cleanDetail,
+                    timestampMs = nowMs
+                )
+                EventMerger.mergeSingleEvent(existing.timeline, ev, MAX_TIMELINE_EVENTS)
             } else {
                 existing.timeline
             }
+
+            // Monotonic clock guard inside the same phase: never step clock backward (e.g. 69' -> 61')
+            val liveTotalMin = (liveClock?.minute ?: existing.anchorMinute) + (liveClock?.addedMinute ?: existing.anchorAddedMinute)
+            val incomingTotalMin = resolvedMinute + resolvedAdded
+            val monotonicClockBlocked = existing.hasExplicitMinute &&
+                existing.anchorMinute > 0 &&
+                !periodChanged &&
+                resolvedPeriod == existing.period &&
+                parsed.minute != null &&
+                incomingTotalMin < (liveTotalMin - 2)
+
+            val shouldUpdateClock = !monotonicClockBlocked && (parsed.minute != null || periodChanged)
 
             val nextAlert = buildPillEventAlert(
                 eventType = resolvedTimelineType,
@@ -528,12 +538,14 @@ object MatchStateRepository {
             val nextHighlightSide = when {
                 newGoalTriggered -> parsed.eventSide
                 resolvedTimelineType != MatchEventType.GOAL &&
+                    resolvedTimelineType != MatchEventType.PENALTY_SCORED &&
                     resolvedTimelineType != MatchEventType.SCORE_UPDATE -> null
                 else -> existing.goalHighlightSide
             }
             val nextHighlightUntil = when {
                 newGoalTriggered -> nowMs + goalHighlightDurationMs
                 resolvedTimelineType != MatchEventType.GOAL &&
+                    resolvedTimelineType != MatchEventType.PENALTY_SCORED &&
                     resolvedTimelineType != MatchEventType.SCORE_UPDATE -> 0L
                 else -> existing.goalHighlightUntilMs
             }
@@ -559,10 +571,15 @@ object MatchStateRepository {
                 homeScore = parsed.homeScore,
                 awayScore = parsed.awayScore,
                 period = resolvedPeriod,
-                anchorMinute = if (parsed.minute != null || periodChanged) resolvedMinute else existing.anchorMinute,
-                anchorAddedMinute = if (parsed.minute != null) resolvedAdded else if (periodChanged) 0 else existing.anchorAddedMinute,
-                anchorTimestampMs = if (parsed.minute != null || periodChanged) nowMs else existing.anchorTimestampMs,
-                hasExplicitMinute = existing.hasExplicitMinute || parsed.minute != null,
+                anchorMinute = if (shouldUpdateClock) resolvedMinute else existing.anchorMinute,
+                anchorAddedMinute = when {
+                    monotonicClockBlocked -> existing.anchorAddedMinute
+                    parsed.minute != null -> resolvedAdded
+                    periodChanged -> 0
+                    else -> existing.anchorAddedMinute
+                },
+                anchorTimestampMs = if (shouldUpdateClock) nowMs else existing.anchorTimestampMs,
+                hasExplicitMinute = existing.hasExplicitMinute || (parsed.minute != null && !monotonicClockBlocked),
                 timeline = updatedTimeline,
                 lastGoalSide = if (newGoalTriggered) parsed.eventSide else existing.lastGoalSide,
                 goalHighlightSide = nextHighlightSide,
@@ -764,9 +781,10 @@ object MatchStateRepository {
                         ev.isYellowCard -> MatchEventType.YELLOW_CARD
                         else -> MatchEventType.GOAL
                     }
-                    val evDesc = ev.description.trim()
-                    MatchEvent(
-                        id = UUID.randomUUID().toString(),
+                    val evDesc = ev.description.trim().ifBlank {
+                        if (ev.isRedCard || ev.isYellowCard) "Panchina" else "Gol"
+                    }
+                    EventMerger.newEvent(
                         type = evType,
                         side = ev.side,
                         minuteDisplay = ev.minuteDisplay,
@@ -930,10 +948,20 @@ object MatchStateRepository {
                 (candidate.period == MatchPeriod.EXTRA_TIME && current.period != MatchPeriod.FULL_TIME) ||
                 (candidate.period == MatchPeriod.PENALTIES && current.period != MatchPeriod.FULL_TIME) ||
                 (candidate.period == MatchPeriod.FULL_TIME && current.period != MatchPeriod.FULL_TIME)
-            val shouldSyncClock = !current.hasExplicitMinute ||
-                current.anchorMinute <= 0 ||
-                periodAdvanced ||
-                kotlin.math.abs(currentClock.minute - candidate.minute) >= 2
+            val currentTotalMin = currentClock.minute + currentClock.addedMinute
+            val candidateTotalMin = candidate.minute + candidate.addedMinute
+            val monotonicClockBlocked = !periodAdvanced &&
+                current.hasExplicitMinute &&
+                current.anchorMinute > 0 &&
+                current.period == candidate.period &&
+                candidateTotalMin < (currentTotalMin - 2)
+
+            val shouldSyncClock = !monotonicClockBlocked && (
+                !current.hasExplicitMinute ||
+                    current.anchorMinute <= 0 ||
+                    periodAdvanced ||
+                    kotlin.math.abs(currentClock.minute - candidate.minute) >= 2
+                )
 
             val resolvedPeriod = if (shouldSyncClock) candidate.period else current.period
             val resolvedMin = if (shouldSyncClock) candidate.minute else current.anchorMinute
@@ -990,98 +1018,40 @@ object MatchStateRepository {
         candidate: EspnLiveMatchCandidate,
         nowMs: Long
     ): List<MatchEvent> {
-        val merged = existing.timeline.toMutableList()
+        val incoming = ArrayList<MatchEvent>(candidate.events.size + 1)
         for (ev in candidate.events.sortedBy { it.minuteSortValue }) {
             val evType = when {
                 ev.isRedCard -> MatchEventType.RED_CARD
                 ev.isYellowCard -> MatchEventType.YELLOW_CARD
                 else -> MatchEventType.GOAL
             }
-            val evDesc = ev.description.trim()
-
-            val exactMatchIdx = merged.indexOfFirst { ex ->
-                ex.type == evType &&
-                    ex.side == ev.side &&
-                    minutesWithinTolerance(ex.minuteDisplay, ev.minuteSortValue, tolerance = 2)
+            val rawDesc = ev.description.trim().ifBlank {
+                if (ev.isRedCard || ev.isYellowCard) "Panchina" else "Gol"
             }
-            if (exactMatchIdx >= 0) {
-                val ex = merged[exactMatchIdx]
-                val isGenericEx = ex.description.isBlank() ||
-                    ex.description.startsWith("Gol", ignoreCase = true) ||
-                    ex.description.startsWith("Cartellino", ignoreCase = true) ||
-                    ex.description.equals("Ammonito", ignoreCase = true) ||
-                    ex.description.equals("Espulsione", ignoreCase = true)
-                if (isGenericEx && evDesc.isNotBlank()) {
-                    merged[exactMatchIdx] = ex.copy(
-                        minuteDisplay = ev.minuteDisplay,
-                        description = evDesc
-                    )
-                }
-                continue
-            }
-
-            if (evType == MatchEventType.GOAL) {
-                val genericGoalIdx = merged.indexOfFirst { ex ->
-                    ex.type == MatchEventType.GOAL &&
-                        (ex.side == ev.side || ex.side == EventSide.NEUTRAL) &&
-                        (ex.minuteDisplay == "LIVE" || !existing.hasExplicitMinute || ex.description.startsWith("Gol", ignoreCase = true))
-                }
-                if (genericGoalIdx >= 0) {
-                    val ex = merged[genericGoalIdx]
-                    merged[genericGoalIdx] = ex.copy(
-                        side = ev.side,
-                        minuteDisplay = ev.minuteDisplay,
-                        description = evDesc
-                    )
-                    continue
-                }
-            }
-
-            merged.add(
-                MatchEvent(
+            incoming.add(
+                EventMerger.newEvent(
                     id = "${candidate.espnEventId}_${ev.side.name}_${evType.name}_${ev.minuteDisplay}",
                     type = evType,
                     side = ev.side,
                     minuteDisplay = ev.minuteDisplay,
-                    description = evDesc,
+                    description = rawDesc,
                     timestampMs = nowMs
                 )
             )
         }
-
-        if (candidate.period == MatchPeriod.FULL_TIME && merged.none { it.type == MatchEventType.FULLTIME }) {
-            merged.add(
-                MatchEvent("ft_${candidate.espnEventId}", MatchEventType.FULLTIME, EventSide.NEUTRAL, "FT", "Risultato finale", nowMs)
+        if (candidate.period == MatchPeriod.FULL_TIME) {
+            incoming.add(
+                EventMerger.newEvent(
+                    id = "ft_${candidate.espnEventId}",
+                    type = MatchEventType.FULLTIME,
+                    side = EventSide.NEUTRAL,
+                    minuteDisplay = "FT",
+                    description = "Risultato finale",
+                    timestampMs = nowMs
+                )
             )
         }
-
-        return merged
-            .sortedWith(
-                compareByDescending<MatchEvent> { eventSortOrder(it) }
-                    .thenByDescending { it.timestampMs }
-            )
-            .take(MAX_TIMELINE_EVENTS)
-    }
-
-    private fun eventSortOrder(ev: MatchEvent): Int {
-        return when (ev.type) {
-            MatchEventType.FULLTIME -> 999
-            MatchEventType.PENALTIES -> 950
-            MatchEventType.KICKOFF -> 0
-            else -> parseMinuteSort(ev.minuteDisplay) ?: 500
-        }
-    }
-
-    private fun parseMinuteSort(display: String): Int? {
-        val m = Regex("""(\d{1,3})(?:\+(\d{1,2}))?""").find(display) ?: return null
-        val base = m.groupValues[1].toIntOrNull() ?: return null
-        val added = m.groupValues[2].toIntOrNull() ?: 0
-        return base + added
-    }
-
-    private fun minutesWithinTolerance(existingDisplay: String, candidateMinute: Int, tolerance: Int): Boolean {
-        val m = parseMinuteSort(existingDisplay) ?: return false
-        return kotlin.math.abs(m - candidateMinute) <= tolerance
+        return EventMerger.mergeEvents(existing.timeline, incoming, MAX_TIMELINE_EVENTS)
     }
 
     fun clearGoalHighlight(matchId: String) {
@@ -1385,12 +1355,19 @@ object MatchStateRepository {
         nowMs: Long
     ): PillEventAlert? {
         return when (eventType) {
-            MatchEventType.GOAL -> PillEventAlert(
+            MatchEventType.GOAL, MatchEventType.PENALTY_SCORED -> PillEventAlert(
                 type = MatchEventType.GOAL,
                 side = side,
                 label = "GOL!",
                 colorHex = if (side == EventSide.AWAY) awayColorHex else homeColorHex,
                 untilMs = nowMs + goalDurationMs.coerceAtLeast(1000L)
+            )
+            MatchEventType.PENALTY_MISSED -> PillEventAlert(
+                type = MatchEventType.PENALTY_MISSED,
+                side = side,
+                label = "RIG ERR",
+                colorHex = "#F97316",
+                untilMs = nowMs + 5000L
             )
             MatchEventType.YELLOW_CARD -> PillEventAlert(
                 type = MatchEventType.YELLOW_CARD,

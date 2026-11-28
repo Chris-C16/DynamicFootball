@@ -478,10 +478,10 @@ class MatchIslandNotifier(context: Context) {
 
     private fun resolveEventIconResId(eventType: MatchEventType): Int {
         return when (eventType) {
-            MatchEventType.GOAL -> R.drawable.ic_event_goal
+            MatchEventType.GOAL, MatchEventType.PENALTY_SCORED -> R.drawable.ic_event_goal
             MatchEventType.VAR_CHECK -> R.drawable.ic_event_var_check
             MatchEventType.VAR_DISALLOWED -> R.drawable.ic_event_var
-            MatchEventType.PENALTY_AWARDED -> R.drawable.ic_event_penalty
+            MatchEventType.PENALTY_AWARDED, MatchEventType.PENALTY_MISSED -> R.drawable.ic_event_penalty
             MatchEventType.VAR_PENALTY -> R.drawable.ic_event_var_penalty
             MatchEventType.YELLOW_CARD -> R.drawable.ic_event_yellow_card
             MatchEventType.RED_CARD, MatchEventType.DOUBLE_YELLOW -> R.drawable.ic_event_red_card

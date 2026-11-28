@@ -55,7 +55,9 @@ object IslandMatchHighlightsFormatter {
     private fun formatEventLine(ev: MatchEvent): String? {
         val min = ev.minuteDisplay.trim()
         return when (ev.type) {
-            MatchEventType.GOAL -> formatGoalChip(min, ev.description)
+            MatchEventType.GOAL, MatchEventType.PENALTY_SCORED -> formatGoalChip(min, ev.description)
+            MatchEventType.PENALTY_MISSED -> listOf("❌", min, cleanPlayerLabel(ev.description, fallback = "Rig. sbagliato"))
+                .filter { it.isNotBlank() }.joinToString(" ")
             MatchEventType.YELLOW_CARD -> formatYellowChip(min, ev.description)
             MatchEventType.RED_CARD, MatchEventType.DOUBLE_YELLOW -> formatRedChip(min, ev.description)
             MatchEventType.PENALTY_AWARDED, MatchEventType.VAR_PENALTY -> {

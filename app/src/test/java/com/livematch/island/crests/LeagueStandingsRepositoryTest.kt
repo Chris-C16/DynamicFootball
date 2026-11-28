@@ -220,7 +220,8 @@ class LeagueStandingsRepositoryTest {
         assertEquals(3, interMilan.events.size)
         assertEquals("Nicolo Barella", interMilan.events[0].description)
         assertEquals("F. Tomori", interMilan.events[1].description)
-        assertEquals("", interMilan.events[2].description) // Never "Ammonito" fallback!
+        assertEquals("Panchina", interMilan.events[2].description)
+        assertFalse(interMilan.events[2].description.contains("Ammonito", ignoreCase = true))
 
         val schedules = LeagueStandingsRepository.parseScheduledMatchesFromScoreboardJson(scoreboardWithCardsAndPre)
         assertEquals(2, schedules.size)

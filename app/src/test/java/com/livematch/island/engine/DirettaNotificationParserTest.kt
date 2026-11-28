@@ -301,7 +301,8 @@ class DirettaNotificationParserTest {
 
         val ftIt = DirettaNotificationParser.parseNotification(
             title = "Inter - Milan 2:1",
-            text = "FT • Risultato finale"
+            text = "FT • Risultato finale",
+            existingMatches = listOf(existingMatch())
         )
         assertEquals(1, ftIt.size)
         assertEquals(MatchEventType.FULLTIME, ftIt.first().eventType)
@@ -309,7 +310,8 @@ class DirettaNotificationParserTest {
 
         val ftEn = DirettaNotificationParser.parseNotification(
             title = "Arsenal 3 - 1 Chelsea",
-            text = "Full-time"
+            text = "Full-time",
+            existingMatches = listOf(existingMatch(home = "Arsenal", away = "Chelsea"))
         )
         assertEquals(1, ftEn.size)
         assertEquals(MatchEventType.FULLTIME, ftEn.first().eventType)
@@ -456,16 +458,18 @@ class DirettaNotificationParserTest {
             existingMatches = emptyList()
         )
         assertTrue(untracked.updates.isEmpty())
-        assertEquals(DirettaNotificationParser.IGNORE_REASON_PREMATCH_OR_RATING, untracked.ignoreReason)
+        assertEquals(DirettaNotificationParser.IGNORE_REASON_ALREADY_FINISHED, untracked.ignoreReason)
     }
 
     @Test
     fun `recognizes all italian and english FULLTIME variants while not misclassifying Ottavi di finale`() {
         val variants = listOf("Finale.", "Terminata", "d.c.r.", "d.t.s.", "dopo t.s.", "Finished", "AET", "After penalties")
+        val trackedInter = listOf(existingMatch(home = "Inter", away = "Milan"))
         variants.forEach { v ->
             val u = DirettaNotificationParser.parseNotification(
                 title = "Inter 2 - 1 Milan",
-                text = v
+                text = v,
+                existingMatches = trackedInter
             ).first()
             assertEquals("Expected FULLTIME for '$v'", MatchEventType.FULLTIME, u.eventType)
             assertEquals("Risultato finale", u.scorerOrDetail)
@@ -699,7 +703,7 @@ class DirettaNotificationParserTest {
         assertTrue(untrackedReport.updates.isEmpty())
         assertEquals(DirettaNotificationParser.IGNORE_REASON_ALREADY_FINISHED, untrackedReport.ignoreReason)
 
-        // Tracked match -> extracts all 3 scorers chronologically + FULLTIME, skipping lineup line
+        // Tracked match -> primary update is FULLTIME, followed by 3 timeline-only scorers (75', 53', 23')
         val active = existingMatch(home = "Guidonia", away = "Campobasso", homeScore = 2, awayScore = 0)
         val trackedUpdates = DirettaNotificationParser.parseNotification(
             title = "Guidonia - Campobasso 3 - 0",
@@ -707,31 +711,22 @@ class DirettaNotificationParserTest {
             existingMatches = listOf(active)
         )
         assertEquals(4, trackedUpdates.size)
-        assertEquals(MatchEventType.GOAL, trackedUpdates[0].eventType)
-        assertEquals(23, trackedUpdates[0].minute)
-        assertEquals(1, trackedUpdates[0].homeScore)
-        assertEquals("Vertainen E.", trackedUpdates[0].scorerOrDetail)
+        assertEquals(MatchEventType.FULLTIME, trackedUpdates[0].eventType)
+        assertEquals(MatchPeriod.FULL_TIME, trackedUpdates[0].period)
+        assertEquals(3, trackedUpdates[0].homeScore)
+        assertEquals(0, trackedUpdates[0].awayScore)
+        assertFalse(trackedUpdates[0].isTimelineOnly)
 
-        assertEquals(MatchEventType.GOAL, trackedUpdates[1].eventType)
-        assertEquals(53, trackedUpdates[1].minute)
-        assertEquals(2, trackedUpdates[1].homeScore)
-        assertEquals("Tonetto M.", trackedUpdates[1].scorerOrDetail)
-
-        assertEquals(MatchEventType.GOAL, trackedUpdates[2].eventType)
-        assertEquals(75, trackedUpdates[2].minute)
-        assertEquals(3, trackedUpdates[2].homeScore)
-        assertEquals("Mastrantonio V.", trackedUpdates[2].scorerOrDetail)
-
-        assertEquals(MatchEventType.FULLTIME, trackedUpdates[3].eventType)
-        assertEquals(MatchPeriod.FULL_TIME, trackedUpdates[3].period)
-        assertEquals(3, trackedUpdates[3].homeScore)
-        assertEquals(0, trackedUpdates[3].awayScore)
+        val goalUpdates = trackedUpdates.drop(1)
+        assertEquals(listOf(75, 53, 23), goalUpdates.map { it.minute })
+        assertEquals(listOf("Mastrantonio V.", "Tonetto M.", "Vertainen E."), goalUpdates.map { it.scorerOrDetail })
+        assertTrue(goalUpdates.all { it.eventType == MatchEventType.GOAL && it.isTimelineOnly })
     }
 
     @Test
-    fun `parses Frosinone-Parma stacked FT with editorial HIGHLIGHTS line and hattrick Bobcek T`() {
+    fun `parses Frosinone-Parma stacked FT with editorial prose or HIGHLIGHTS headline and hattrick Bobcek T`() {
         val stackedEditorialBody = """
-            Frosinone 3-0 Parma | Serie B | HIGHLIGHTS | Serie BKT 2025/26
+            Frosinone, Bobcek firma la tripletta in 24 minuti: Parma battuto
             Finale. 3 - 0
             ⚽ 88' Gol! [3] - 0 Bobcek T.
             ⚽ 74' Gol! [2] - 0 Bobcek T.
@@ -747,7 +742,7 @@ class DirettaNotificationParserTest {
         )
         assertTrue(untracked.isEmpty())
 
-        // Tracked -> ignores editorial HIGHLIGHTS + lineup, returns 3 goals + FULLTIME
+        // Tracked -> ignores editorial headline & lineup, returns FULLTIME + 3 Bobcek T. goals (timeline-only)
         val tracked = existingMatch(home = "Frosinone", away = "Parma", homeScore = 2, awayScore = 0)
         val report = DirettaNotificationParser.parseNotificationWithReport(
             title = "Frosinone - Parma 3 - 0",
@@ -756,9 +751,10 @@ class DirettaNotificationParserTest {
         )
         assertEquals(4, report.updates.size)
         assertTrue(report.lineOutcomes[0].contains("Editoriale"))
-        assertEquals(listOf(12, 74, 88), report.updates.take(3).map { it.minute })
-        assertTrue(report.updates.take(3).all { it.scorerOrDetail == "Bobcek T." && it.eventSide == EventSide.HOME })
-        assertEquals(MatchEventType.FULLTIME, report.updates[3].eventType)
+        assertEquals(MatchEventType.FULLTIME, report.updates[0].eventType)
+        val goalUpdates = report.updates.drop(1)
+        assertEquals(listOf(88, 74, 12), goalUpdates.map { it.minute })
+        assertTrue(goalUpdates.all { it.scorerOrDetail == "Bobcek T." && it.eventSide == EventSide.HOME && it.isTimelineOnly })
     }
 
     @Test
@@ -775,14 +771,48 @@ class DirettaNotificationParserTest {
             existingMatches = emptyList()
         )
         assertEquals(2, updates.size)
-        assertEquals(23, updates[0].minute)
-        assertEquals(1, updates[0].homeScore)
-        assertEquals("Vertainen E.", updates[0].scorerOrDetail)
+        assertEquals(53, updates[0].minute)
+        assertEquals(2, updates[0].homeScore)
+        assertEquals(0, updates[0].awayScore)
+        assertEquals("Tonetto M.", updates[0].scorerOrDetail)
+        assertFalse(updates[0].isTimelineOnly)
 
-        assertEquals(53, updates[1].minute)
-        assertEquals(2, updates[1].homeScore)
-        assertEquals(0, updates[1].awayScore)
-        assertEquals("Tonetto M.", updates[1].scorerOrDetail)
+        assertEquals(23, updates[1].minute)
+        assertEquals(1, updates[1].homeScore)
+        assertEquals("Vertainen E.", updates[1].scorerOrDetail)
+        assertTrue(updates[1].isTimelineOnly)
+    }
+
+    @Test
+    fun `sentinel 6 Columbus Crew-Inter Miami Voto + Finale + Gol closes FULLTIME when tracked and discards when untracked`() {
+        val body = """
+            Voto 6.5 ★ Messi L.
+            Finale. 1 - 0
+            ⚽ Gol! [1] - 0
+        """.trimIndent()
+
+        // Untracked -> anti-resurrection discards
+        val untracked = DirettaNotificationParser.parseNotificationWithReport(
+            title = "Columbus Crew - Inter Miami 1 - 0",
+            bigText = body,
+            existingMatches = emptyList()
+        )
+        assertTrue(untracked.updates.isEmpty())
+        assertEquals(DirettaNotificationParser.IGNORE_REASON_ALREADY_FINISHED, untracked.ignoreReason)
+
+        // Tracked -> FULLTIME (never promoted to GOAL alert)
+        val tracked = existingMatch(home = "Columbus Crew", away = "Inter Miami", homeScore = 0, awayScore = 0)
+        val trackedRes = DirettaNotificationParser.parseNotification(
+            title = "Columbus Crew - Inter Miami 1 - 0",
+            bigText = body,
+            existingMatches = listOf(tracked)
+        )
+        assertTrue(trackedRes.isNotEmpty())
+        assertEquals(MatchEventType.FULLTIME, trackedRes[0].eventType)
+        assertEquals(MatchPeriod.FULL_TIME, trackedRes[0].period)
+        assertEquals(1, trackedRes[0].homeScore)
+        assertEquals(0, trackedRes[0].awayScore)
+        assertFalse(trackedRes[0].isTimelineOnly)
     }
 
     @Test
@@ -815,5 +845,12 @@ class DirettaNotificationParserTest {
         assertEquals(MatchEventType.YELLOW_CARD, yellow.eventType)
         assertFalse(yellow.scorerOrDetail.contains("Ammonit", ignoreCase = true))
         assertEquals("Barella", yellow.scorerOrDetail)
+
+        val coachCard = DirettaNotificationParser.parseNotification(
+            title = "Inter 1 - 0 Milan",
+            text = "🟨 67' Mourinho J. (Non Dal Campo)"
+        ).first()
+        assertEquals(MatchEventType.YELLOW_CARD, coachCard.eventType)
+        assertEquals("Mourinho J.", coachCard.scorerOrDetail)
     }
 }

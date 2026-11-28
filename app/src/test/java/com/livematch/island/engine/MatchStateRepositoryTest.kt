@@ -597,8 +597,23 @@ class MatchStateRepositoryTest {
     @Test
     fun `anti-resurrection ignores FULLTIME update for unknown match but closes tracked match`() {
         val t0 = 19_000_000L
-        val unknownFt = DirettaNotificationParser.parseNotification("Roma 2 - 0 Lazio", "Finale.").first()
-        val ignoredRes = MatchStateRepository.ingestParsedUpdate(unknownFt, nowMs = t0, isDemo = false)
+        assertTrue(DirettaNotificationParser.parseNotification("Roma 2 - 0 Lazio", "Finale.").isEmpty())
+
+        val directFt = ParsedMatchUpdate(
+            homeTeam = "Roma",
+            awayTeam = "Lazio",
+            homeScore = 2,
+            awayScore = 0,
+            hasExplicitScore = true,
+            minute = null,
+            addedMinute = 0,
+            period = MatchPeriod.FULL_TIME,
+            eventType = MatchEventType.FULLTIME,
+            eventSide = EventSide.NEUTRAL,
+            scorerOrDetail = "Risultato finale",
+            rawSummary = "Roma 2 - 0 Lazio • Finale."
+        )
+        val ignoredRes = MatchStateRepository.ingestParsedUpdate(directFt, nowMs = t0, isDemo = false)
         assertFalse(ignoredRes.changed)
         assertTrue(MatchStateRepository.getSnapshotMatches().isEmpty())
 
@@ -663,6 +678,111 @@ class MatchStateRepositoryTest {
         assertEquals(MatchPeriod.FULL_TIME, finalMatch.period)
         val goalScorers = finalMatch.timeline.filter { it.type == MatchEventType.GOAL }.map { it.description }
         assertEquals(listOf("Mastrantonio V.", "Tonetto M.", "Vertainen E."), goalScorers)
+    }
+
+    @Test
+    fun `sentinel 5 monotonic clock keeps Real Madrid-Alaves at 69 and EventMerger fuses 61 Perez without duplicate`() {
+        val t0 = 25_000_000L
+        val secondHalfInit = DirettaNotificationParser.parseNotification(
+            title = "Real Madrid - Alavés 0 - 2",
+            text = "⚽ 61' Gol! 0 - [2] A. Perez"
+        ).first()
+        MatchStateRepository.ingestParsedUpdate(secondHalfInit, nowMs = t0)
+        // Advance clock to 69' (8 minutes later -> liveClock is 69')
+        val at69Ms = t0 + 8 * 60_000L
+        assertEquals("69'", MatchClock.computeDisplay(MatchStateRepository.getActiveMatch()!!, at69Ms).label)
+
+        // Stacked notification arrives at 69': top line has NO minute (1-2), second line echoes 61' Perez A.
+        val stackedUpdates = DirettaNotificationParser.parseNotification(
+            title = "Real Madrid - Alavés 1 - 2",
+            bigText = """
+                ⚽ Gol! [1] - 2
+                ⚽ 61' Gol! 0 - [2] Perez A.
+            """.trimIndent(),
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        )
+        assertEquals(2, stackedUpdates.size)
+        assertNull(stackedUpdates[0].minute)
+        assertEquals(EventSide.HOME, stackedUpdates[0].eventSide)
+        assertTrue(stackedUpdates[1].isTimelineOnly)
+
+        stackedUpdates.forEach { MatchStateRepository.ingestParsedUpdate(it, nowMs = at69Ms) }
+
+        val updated = MatchStateRepository.getActiveMatch()!!
+        assertEquals(1, updated.homeScore)
+        assertEquals(2, updated.awayScore)
+        // Monotonic clock stays at 69' (NEVER drops back to 61')
+        assertEquals("69'", MatchClock.computeDisplay(updated, at69Ms).label)
+
+        // Even if an explicit 61' event arrived as non-timelineOnly, monotonic guard preserves >= 69'
+        val lateOldMinuteEvent = DirettaNotificationParser.parseNotification(
+            title = "Real Madrid - Alavés 1 - 2",
+            text = "🟨 61' Cartellino giallo Valverde (Real Madrid)",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).first()
+        MatchStateRepository.ingestParsedUpdate(lateOldMinuteEvent, nowMs = at69Ms + 1000L)
+        val afterOldCard = MatchStateRepository.getActiveMatch()!!
+        assertEquals("69'", MatchClock.computeDisplay(afterOldCard, at69Ms + 1000L).label)
+
+        // 61' A. Perez + 61' Perez A. fused cleanly into 1 single AWAY goal (never 2!)
+        val awayGoals = afterOldCard.timeline.filter { it.type == MatchEventType.GOAL && it.side == EventSide.AWAY }
+        assertEquals(1, awayGoals.size)
+        assertEquals("perez", EventMerger.normalizeSurnameKey(awayGoals.first().description))
+    }
+
+    @Test
+    fun `sentinel 6 Columbus Crew Voto + Finale + Gol on active match triggers FT alert never GOAL highlight`() {
+        val t0 = 30_000_000L
+        val kickoff = DirettaNotificationParser.parseNotification("Columbus Crew - Inter Miami", "1' Calcio d'inizio").first()
+        MatchStateRepository.ingestParsedUpdate(kickoff, nowMs = t0)
+
+        val updates = DirettaNotificationParser.parseNotification(
+            title = "Columbus Crew - Inter Miami 1 - 0",
+            bigText = """
+                Voto 6.5 ★ Messi L.
+                Finale. 1 - 0
+                ⚽ Gol! [1] - 0
+            """.trimIndent(),
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        )
+        updates.forEach { MatchStateRepository.ingestParsedUpdate(it, nowMs = t0 + 95 * 60_000L) }
+
+        val m = MatchStateRepository.getActiveMatch()!!
+        assertEquals(MatchPeriod.FULL_TIME, m.period)
+        assertEquals(1, m.homeScore)
+        assertEquals(0, m.awayScore)
+        assertEquals("FT", m.activeAlertAt(t0 + 95 * 60_000L + 1000L)?.label)
+        assertNull(m.goalHighlightSide)
+    }
+
+    @Test
+    fun `EventMerger normalizes surnames, deduplicates nameless goals at exact minute, and strips card prefixes`() {
+        assertEquals("perez", EventMerger.normalizeSurnameKey("Perez A."))
+        assertEquals("perez", EventMerger.normalizeSurnameKey("A. Perez"))
+        assertEquals("martinez", EventMerger.normalizeSurnameKey("L. Martínez"))
+
+        val merged = EventMerger.mergeEvents(
+            existing = listOf(
+                EventMerger.newEvent(MatchEventType.GOAL, EventSide.AWAY, "61'", "A. Perez", 1000L),
+                EventMerger.newEvent(MatchEventType.GOAL, EventSide.HOME, "74'", "Gol Inter", 2000L),
+                EventMerger.newEvent(MatchEventType.YELLOW_CARD, EventSide.HOME, "35'", "Ammonito C. Augusto", 1500L)
+            ),
+            incoming = listOf(
+                EventMerger.newEvent(MatchEventType.GOAL, EventSide.AWAY, "61'", "Perez A.", 3000L),
+                EventMerger.newEvent(MatchEventType.GOAL, EventSide.HOME, "74'", "L. Martínez", 3100L),
+                EventMerger.newEvent(MatchEventType.YELLOW_CARD, EventSide.AWAY, "80'", "", 3200L)
+            )
+        )
+        assertEquals(4, merged.size)
+        val perezGoals = merged.filter { it.type == MatchEventType.GOAL && it.side == EventSide.AWAY }
+        assertEquals(1, perezGoals.size)
+        val interGoal = merged.first { it.type == MatchEventType.GOAL && it.side == EventSide.HOME }
+        assertEquals("L. Martínez", interGoal.description)
+        val homeCard = merged.first { it.type == MatchEventType.YELLOW_CARD && it.side == EventSide.HOME }
+        assertEquals("C. Augusto", homeCard.description)
+        assertFalse(homeCard.description.contains("Ammonito", ignoreCase = true))
+        val benchCard = merged.first { it.type == MatchEventType.YELLOW_CARD && it.side == EventSide.AWAY }
+        assertEquals("Panchina", benchCard.description)
     }
 
     @Test

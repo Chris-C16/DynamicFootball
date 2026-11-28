@@ -231,35 +231,35 @@ class DirettaListenerService : NotificationListenerService() {
         }
 
         val nowMs = System.currentTimeMillis()
+        val isGroupSummary = (notif.flags and android.app.Notification.FLAG_GROUP_SUMMARY) != 0
         val parseReport = DirettaNotificationParser.parseNotificationWithReport(
             title = extracted.title,
             bigText = extracted.bigText,
             text = extracted.text,
             subText = extracted.subText,
             textLines = extracted.textLines,
-            existingMatches = MatchStateRepository.getSnapshotMatches().filter { !it.isDemo }
+            existingMatches = MatchStateRepository.getSnapshotMatches().filter { !it.isDemo },
+            isGroupSummary = isGroupSummary
         )
         val parsedUpdates = parseReport.updates
+        val primaryUpdates = parsedUpdates.filter { !it.isTimelineOnly }
+        val nonDedupPrimary = if (fromActiveScan) {
+            primaryUpdates
+        } else {
+            primaryUpdates.filter { u ->
+                RecentNotificationDeduplicator.shouldProcessLine(u.rawSummary, nowMs)
+            }
+        }
+        val activeMatchPairs = nonDedupPrimary.map { "${it.homeTeam}__${it.awayTeam}" }.toSet()
         val deduplicatedUpdates = if (fromActiveScan) {
             parsedUpdates
         } else {
             parsedUpdates.filter { u ->
-                RecentNotificationDeduplicator.shouldProcessLine(u.rawSummary, nowMs)
+                if (!u.isTimelineOnly) u in nonDedupPrimary else "${u.homeTeam}__${u.awayTeam}" in activeMatchPairs
             }
         }
 
-        val lineupPairs = if (parsedUpdates.isEmpty() &&
-            parseReport.ignoreReason != DirettaNotificationParser.IGNORE_REASON_ALREADY_FINISHED
-        ) {
-            DirettaNotificationParser.extractLineupMatchesForKickoff(
-                title = extracted.title,
-                bigText = extracted.bigText,
-                text = extracted.text,
-                textLines = extracted.textLines
-            )
-        } else {
-            emptyList()
-        }
+        val lineupPairs = parseReport.lineupPairsForKickoff
 
         val lineTrace = if (parseReport.lineOutcomes.isNotEmpty()) {
             " | Righe=[${parseReport.lineOutcomes.joinToString(" ; ")}]"
@@ -270,21 +270,21 @@ class DirettaListenerService : NotificationListenerService() {
             .filter { it.isNotBlank() }
             .joinToString(" ")
         val outcomeSummary = when {
-            lineupPairs.isNotEmpty() -> {
+            lineupPairs.isNotEmpty() && deduplicatedUpdates.isEmpty() -> {
                 val scheduledLabel = lineupPairs.joinToString(", ") { "${it.first}-${it.second}" }
-                "Formazioni -> Auto-kickoff 1' armato ($scheduledLabel)$lineTrace"
+                "Accodata da Formazioni ($scheduledLabel)$lineTrace"
             }
             parsedUpdates.isEmpty() -> {
                 val detail = DirettaNotificationParser.classifyDiscardDetail(primaryRaw, parseReport.ignoreReason)
                 "Scartata ($detail)$lineTrace"
             }
             deduplicatedUpdates.isEmpty() -> "Duplicato 15s$lineTrace"
-            else -> deduplicatedUpdates.joinToString(" | ") { u ->
+            else -> deduplicatedUpdates.filter { !it.isTimelineOnly }.joinToString(" | ") { u ->
                 val minStr = u.minute?.let { m ->
                     if (u.addedMinute > 0) "$m+${u.addedMinute}'" else "$m'"
                 } ?: if (u.period == com.livematch.island.model.MatchPeriod.HALF_TIME) "HT" else if (u.period == com.livematch.island.model.MatchPeriod.FULL_TIME) "FT" else "LIVE"
                 "${u.eventType.name} [${u.eventSide.name}] ${u.homeTeam} ${u.homeScore}-${u.awayScore} ${u.awayTeam} $minStr (${u.scorerOrDetail})"
-            } + lineTrace
+            } + (if (lineupPairs.isNotEmpty()) " + Formazioni accodate (${lineupPairs.size})" else "") + lineTrace
         }
 
         MatchStateRepository.recordRawNotificationLog(

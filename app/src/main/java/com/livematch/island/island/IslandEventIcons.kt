@@ -101,14 +101,16 @@ object IslandEventIcons {
 
     fun getEventFrames6(type: MatchEventType, isGoalHighlight: Boolean): List<Bitmap> {
         val frames = when (type) {
-            MatchEventType.GOAL -> if (isGoalHighlight) getGoalBallFrames() else listOf(drawFootballFrame(0f, 1f, false))
+            MatchEventType.GOAL, MatchEventType.PENALTY_SCORED ->
+                if (isGoalHighlight) getGoalBallFrames() else listOf(drawFootballFrame(0f, 1f, false))
             MatchEventType.YELLOW_CARD -> getCardFrames("#FEF08A", "#EAB308", "yellow_card")
             MatchEventType.RED_CARD -> getCardFrames("#FCA5A5", "#DC2626", "red_card")
             MatchEventType.DOUBLE_YELLOW -> getDoubleYellowFrames()
             MatchEventType.SUBSTITUTION -> getSubstitutionFrames()
             MatchEventType.VAR_CHECK -> getVarMonitorFrames()
             MatchEventType.VAR_DISALLOWED -> getVarMonitorFrames()
-            MatchEventType.PENALTY_AWARDED, MatchEventType.VAR_PENALTY, MatchEventType.PENALTIES -> getPenaltyFrames()
+            MatchEventType.PENALTY_AWARDED, MatchEventType.VAR_PENALTY, MatchEventType.PENALTIES, MatchEventType.PENALTY_MISSED ->
+                getPenaltyFrames()
             MatchEventType.KICKOFF, MatchEventType.SECOND_HALF -> getPlayWhistleFrames("#22C55E", "#15803D", "kickoff")
             MatchEventType.HALFTIME -> getPauseFrames()
             MatchEventType.EXTRA_TIME, MatchEventType.ADDED_TIME -> getExtraTimeFrames()
