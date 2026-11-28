@@ -15,14 +15,12 @@ import android.widget.RemoteViews
 import com.livematch.island.AppPreferences
 import com.livematch.island.MainActivity
 import com.livematch.island.R
-import com.livematch.island.crests.CompetitionLogoRepository
 import com.livematch.island.crests.CrestBitmapProcessor
 import com.livematch.island.crests.TeamCrestRepository
 import com.livematch.island.engine.MatchClock
 import com.livematch.island.model.EventSide
 import com.livematch.island.model.LiveMatch
 import com.livematch.island.model.MatchEventType
-import com.livematch.island.model.MatchPeriod
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -100,25 +98,10 @@ class MatchIslandNotifier(context: Context) {
         } else {
             TeamCrestRepository.getBestAvailableCrestInstant(appContext, match.awayTeam)
         }
-        val compLogo = if (allowNetworkFetch && (match.competitionName.isNotBlank() || !match.scoreboardLeagueSlug.isNullOrBlank())) {
-            CompetitionLogoRepository.getOrFetchLogo(
-                context = appContext,
-                leagueSlug = match.scoreboardLeagueSlug,
-                competitionName = match.competitionName,
-                preferredLogoUrl = match.competitionLogoUrl
-            )
-        } else {
-            CompetitionLogoRepository.getBestAvailableLogoInstant(
-                context = appContext,
-                leagueSlug = match.scoreboardLeagueSlug,
-                competitionName = match.competitionName
-            )
-        }
         buildNotificationPairWithCrests(
             match = match,
             homeCrestBitmap = homeCrest.bitmap,
             awayCrestBitmap = awayCrest.bitmap,
-            competitionLogoBitmap = compLogo,
             totalMatchCount = totalMatchCount,
             enableFloat = enableFloat,
             nowMs = nowMs
@@ -135,16 +118,10 @@ class MatchIslandNotifier(context: Context) {
         }
         val homeInstant = TeamCrestRepository.getBestAvailableCrestInstant(appContext, match.homeTeam).bitmap
         val awayInstant = TeamCrestRepository.getBestAvailableCrestInstant(appContext, match.awayTeam).bitmap
-        val compLogo = CompetitionLogoRepository.getBestAvailableLogoInstant(
-            context = appContext,
-            leagueSlug = match.scoreboardLeagueSlug,
-            competitionName = match.competitionName
-        )
         return buildNotificationPairWithCrests(
             match = match,
             homeCrestBitmap = homeInstant,
             awayCrestBitmap = awayInstant,
-            competitionLogoBitmap = compLogo,
             totalMatchCount = totalMatchCount,
             enableFloat = false,
             nowMs = nowMs
@@ -155,7 +132,6 @@ class MatchIslandNotifier(context: Context) {
         match: LiveMatch,
         homeCrestBitmap: Bitmap,
         awayCrestBitmap: Bitmap,
-        competitionLogoBitmap: Bitmap?,
         totalMatchCount: Int,
         enableFloat: Boolean,
         nowMs: Long
@@ -188,7 +164,6 @@ class MatchIslandNotifier(context: Context) {
             match = match,
             homeCrest112 = homeCrestBitmap,
             awayCrest112 = awayCrestBitmap,
-            competitionLogoBitmap = competitionLogoBitmap,
             homeFocus96 = homeFocus96,
             awayFocus96 = awayFocus96,
             smallCombined96 = smallCombined96,
@@ -236,16 +211,10 @@ class MatchIslandNotifier(context: Context) {
         }
         val homeInstant = TeamCrestRepository.getBestAvailableCrestInstant(appContext, match.homeTeam).bitmap
         val awayInstant = TeamCrestRepository.getBestAvailableCrestInstant(appContext, match.awayTeam).bitmap
-        val compLogo = CompetitionLogoRepository.getBestAvailableLogoInstant(
-            context = appContext,
-            leagueSlug = match.scoreboardLeagueSlug,
-            competitionName = match.competitionName
-        )
         val (notification, dedupKey) = buildNotificationPairWithCrests(
             match = match,
             homeCrestBitmap = homeInstant,
             awayCrestBitmap = awayInstant,
-            competitionLogoBitmap = compLogo,
             totalMatchCount = totalMatchCount,
             enableFloat = false,
             nowMs = nowMs
@@ -288,7 +257,6 @@ class MatchIslandNotifier(context: Context) {
         match: LiveMatch,
         homeCrest112: Bitmap,
         awayCrest112: Bitmap,
-        competitionLogoBitmap: Bitmap?,
         homeFocus96: Bitmap,
         awayFocus96: Bitmap,
         smallCombined96: Bitmap,
@@ -345,14 +313,10 @@ class MatchIslandNotifier(context: Context) {
 
             if (compHeader.isNotBlank()) {
                 setViewVisibility(R.id.ll_competition_header, View.VISIBLE)
-                if (competitionLogoBitmap != null && !competitionLogoBitmap.isRecycled) {
-                    setImageViewBitmap(R.id.iv_competition_icon, competitionLogoBitmap)
-                } else {
-                    setImageViewResource(
-                        R.id.iv_competition_icon,
-                        CompetitionIconResolver.resolveDrawableRes(match.competitionName)
-                    )
-                }
+                setImageViewResource(
+                    R.id.iv_competition_icon,
+                    CompetitionIconResolver.resolveDrawableRes(match.competitionName)
+                )
                 setTextViewText(R.id.tv_competition_header, compHeader)
                 val compTextColor = runCatching { Color.parseColor(match.competitionAccentHex) }
                     .getOrDefault(Color.parseColor("#FFE2E8F0"))
@@ -429,12 +393,7 @@ class MatchIslandNotifier(context: Context) {
             } else {
                 setViewVisibility(R.id.ll_team_highlights, View.GONE)
                 setViewVisibility(R.id.ll_neutral_event, View.VISIBLE)
-                val neutralIconType = if (match.period == MatchPeriod.HALF_TIME) {
-                    MatchEventType.HALFTIME
-                } else {
-                    eventType
-                }
-                setImageViewResource(R.id.iv_event_icon, resolveEventIconResId(neutralIconType))
+                setImageViewResource(R.id.iv_event_icon, resolveEventIconResId(eventType))
                 setTextViewText(R.id.tv_last_event, match.latestEventSummary())
             }
 
@@ -494,8 +453,7 @@ class MatchIslandNotifier(context: Context) {
             MatchEventType.SUBSTITUTION -> R.drawable.ic_event_substitution
             MatchEventType.ADDED_TIME, MatchEventType.EXTRA_TIME, MatchEventType.PENALTIES -> R.drawable.ic_event_added_time
             MatchEventType.FULLTIME -> R.drawable.ic_event_fulltime
-            MatchEventType.KICKOFF, MatchEventType.SECOND_HALF -> R.drawable.ic_event_kickoff
-            MatchEventType.HALFTIME -> R.drawable.ic_event_halftime
+            MatchEventType.KICKOFF, MatchEventType.SECOND_HALF, MatchEventType.HALFTIME -> R.drawable.ic_event_kickoff
             MatchEventType.SCORE_UPDATE -> R.drawable.ic_event_goal
         }
     }

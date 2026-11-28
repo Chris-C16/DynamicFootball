@@ -648,14 +648,6 @@ fun SettingsDiagnosticsSheet(
                                     color = Color(0xFFCBD5E1)
                                 )
                             }
-                            if (entry.details.isNotBlank()) {
-                                Text(
-                                    text = entry.details,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 10.sp,
-                                    color = Color(0xFF94A3B8)
-                                )
-                            }
                             Spacer(Modifier.height(3.dp))
                             Text(
                                 text = "Parser → ${entry.parseOutcome}",

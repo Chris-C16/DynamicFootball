@@ -3,20 +3,19 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- Trofeo dedicato Coppe e Supercoppe -->
+    <!-- Coccarda / Coppa Nazionale -->
     <path
-        android:fillColor="#FFF59E0B"
-        android:pathData="M7,4 H17 L15.7,12.4 C15.2,14.2 13.7,15.3 12.9,15.6 V18.2 L15.8,19.4 V21 H8.2 V19.4 L11.1,18.2 V15.6 C10.3,15.3 8.8,14.2 8.3,12.4 Z"
-        android:strokeColor="#FFFDE68A"
-        android:strokeLineJoin="round"
-        android:strokeWidth="0.9" />
+        android:fillColor="#FF16A34A"
+        android:pathData="M12,3 A9,9 0 1,1 11.999,3 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,6 A6,6 0 1,1 11.999,6 Z" />
+    <path
+        android:fillColor="#FFDC2626"
+        android:pathData="M12,9 A3,3 0 1,1 11.999,9 Z" />
     <path
         android:fillColor="#00000000"
-        android:pathData="M6.9,5.8 C4.6,5.8 4.4,9.6 6.8,10.8 M17.1,5.8 C19.4,5.8 19.6,9.6 17.2,10.8"
-        android:strokeColor="#FFFCD34D"
-        android:strokeLineCap="round"
-        android:strokeWidth="1.5" />
-    <path
-        android:fillColor="#FFFEF3C7"
-        android:pathData="M9.6,6 H14.4 L13.8,10.5 H10.2 Z" />
+        android:pathData="M12,3 A9,9 0 1,1 11.999,3 Z"
+        android:strokeColor="#FFFACC15"
+        android:strokeWidth="1.2" />
 </vector>

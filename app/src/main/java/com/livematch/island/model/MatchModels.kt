@@ -101,9 +101,6 @@ data class LiveMatch(
     val homeRank: Int? = null,
     val awayRank: Int? = null,
     val isKnockout: Boolean = false,
-    val scoreboardLeagueSlug: String? = null,
-    val scoreboardEventId: String? = null,
-    val competitionLogoUrl: String? = null,
     val isDemo: Boolean = false,
     val updatedAtMs: Long = anchorTimestampMs,
     val startedAtMs: Long = anchorTimestampMs
