@@ -1,5 +1,7 @@
 package com.livematch.island.engine
 
+import com.livematch.island.crests.EspnLiveMatchCandidate
+import com.livematch.island.crests.EspnLiveScorer
 import com.livematch.island.model.EventSide
 import com.livematch.island.model.MatchEventType
 import com.livematch.island.model.MatchPeriod
@@ -377,5 +379,78 @@ class MatchStateRepositoryTest {
 
         MatchStateRepository.clearGoalHighlight(res0.match.id)
         assertNull(MatchStateRepository.getActiveMatch()?.activeAlertAt(t0 + 6600L))
+    }
+
+    @Test
+    fun `expires active pill alerts strictly when expiresAtMs elapses`() {
+        val t0 = 14_000_000L
+        val kickoff = DirettaNotificationParser.parseNotification("Inter - Milan", "1' Calcio d'inizio").first()
+        MatchStateRepository.ingestParsedUpdate(kickoff, nowMs = t0, isDemo = true)
+
+        val red = DirettaNotificationParser.parseNotification(
+            title = "Inter 0 - 0 Milan",
+            text = "🟥 52' Espulsione Bastoni (Inter)",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).first()
+        val redRes = MatchStateRepository.ingestParsedUpdate(red, nowMs = t0 + 1000L, isDemo = true)
+        assertNotNull(redRes.match.activeAlertAt(t0 + 5000L))
+        assertFalse(MatchStateRepository.expireAlertsIfNeeded(t0 + 5000L))
+
+        // At 5001ms after alert start (> 5000ms), expireAlertsIfNeeded clears alert completely
+        assertTrue(MatchStateRepository.expireAlertsIfNeeded(t0 + 6000L))
+        assertNull(MatchStateRepository.getActiveMatch()?.activePillAlert)
+        assertNull(MatchStateRepository.getActiveMatch()?.activeAlertAt(t0 + 6000L))
+    }
+
+    @Test
+    fun `attaches live ESPN candidate and seamlessly updates via subsequent Diretta push`() {
+        val t0 = 15_000_000L
+        val candidate = EspnLiveMatchCandidate(
+            espnEventId = "999",
+            leagueCode = "ita.2",
+            competitionName = "Serie B",
+            matchdayOrRound = "Giornata 14",
+            competitionAccentHex = "#38BDF8",
+            homeTeam = "Frosinone",
+            awayTeam = "Parma",
+            homeScore = 0,
+            awayScore = 0,
+            minuteDisplay = "8'",
+            minute = 8,
+            addedMinute = 0,
+            period = MatchPeriod.FIRST_HALF,
+            homeRank = null,
+            awayRank = null,
+            isKnockout = false,
+            homeLogoUrl = null,
+            awayLogoUrl = null,
+            homeColorHex = "#EAB308",
+            awayColorHex = "#2563EB",
+            events = listOf(
+                EspnLiveScorer(
+                    side = EventSide.HOME,
+                    minuteDisplay = "5'",
+                    minuteSortValue = 5,
+                    description = "Marchizza",
+                    isRedCard = false
+                )
+            )
+        )
+        val attached = MatchStateRepository.ingestEspnLiveCandidate(candidate, nowMs = t0)
+        assertEquals("frosinone__vs__parma", attached.id)
+        assertEquals(0, attached.homeScore)
+        assertEquals("Serie B", attached.competitionName)
+        assertFalse(attached.isDemo)
+
+        // Later Diretta push updates exact same matchId seamlessly
+        val goalPush = DirettaNotificationParser.parseNotification(
+            title = "GOL! Frosinone 1 - 0 Parma",
+            text = "22' Ambrosino",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).first()
+        val updated = MatchStateRepository.ingestParsedUpdate(goalPush, nowMs = t0 + 14 * 60_000L, isDemo = false)
+        assertEquals(attached.id, updated.match.id)
+        assertEquals(1, updated.match.homeScore)
+        assertEquals(1, MatchStateRepository.getSnapshotMatches().size)
     }
 }

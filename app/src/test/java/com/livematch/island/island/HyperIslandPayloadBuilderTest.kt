@@ -253,9 +253,16 @@ class HyperIslandPayloadBuilderTest {
             AlertSpec(MatchEventType.DOUBLE_YELLOW, EventSide.AWAY, "ROSSO", "#EF4444"),
             AlertSpec(MatchEventType.SUBSTITUTION, EventSide.HOME, "CAMBIO", "#38BDF8"),
             AlertSpec(MatchEventType.SUBSTITUTION, EventSide.AWAY, "CAMBIO", "#38BDF8"),
+            AlertSpec(MatchEventType.VAR_CHECK, EventSide.HOME, "VAR?", "#A855F7"),
+            AlertSpec(MatchEventType.VAR_CHECK, EventSide.AWAY, "VAR?", "#A855F7"),
+            AlertSpec(MatchEventType.VAR_CHECK, EventSide.NEUTRAL, "VAR?", "#A855F7"),
             AlertSpec(MatchEventType.VAR_DISALLOWED, EventSide.HOME, "VAR", "#F97316"),
             AlertSpec(MatchEventType.VAR_DISALLOWED, EventSide.AWAY, "VAR", "#F97316"),
             AlertSpec(MatchEventType.VAR_DISALLOWED, EventSide.NEUTRAL, "VAR", "#F97316"),
+            AlertSpec(MatchEventType.PENALTY_AWARDED, EventSide.HOME, "RIGORE", "#F59E0B"),
+            AlertSpec(MatchEventType.PENALTY_AWARDED, EventSide.AWAY, "RIGORE", "#F59E0B"),
+            AlertSpec(MatchEventType.VAR_PENALTY, EventSide.HOME, "RIG VAR", "#EC4899"),
+            AlertSpec(MatchEventType.VAR_PENALTY, EventSide.AWAY, "RIG VAR", "#EC4899"),
             AlertSpec(MatchEventType.ADDED_TIME, EventSide.NEUTRAL, "+5'", "#14B8A6"),
             AlertSpec(MatchEventType.FULLTIME, EventSide.NEUTRAL, "FT", "#E2E8F0")
         )

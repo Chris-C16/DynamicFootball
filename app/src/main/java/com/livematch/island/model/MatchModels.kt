@@ -25,7 +25,10 @@ enum class MatchEventType(
 ) {
     KICKOFF("▶", true),
     GOAL("⚽", true),
+    VAR_CHECK("VAR?", true),
     VAR_DISALLOWED("VAR", true),
+    PENALTY_AWARDED("PEN!", true),
+    VAR_PENALTY("VAR!", true),
     YELLOW_CARD("YC", false),
     DOUBLE_YELLOW("2Y", true),
     RED_CARD("RC", true),
@@ -46,6 +49,9 @@ data class PillEventAlert(
     val colorHex: String,
     val untilMs: Long
 ) {
+    val expiresAtMs: Long
+        get() = untilMs
+
     fun isActive(nowMs: Long): Boolean = untilMs > nowMs
 }
 

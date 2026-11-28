@@ -3,6 +3,7 @@ package com.livematch.island.engine
 import android.content.Context
 import com.livematch.island.AppPreferences
 import com.livematch.island.crests.CrestBitmapProcessor
+import com.livematch.island.crests.EspnLiveMatchCandidate
 import com.livematch.island.crests.LeagueStandingsRepository
 import com.livematch.island.crests.TeamAliasRegistry
 import com.livematch.island.model.EventSide
@@ -560,6 +561,118 @@ object MatchStateRepository {
         }
     }
 
+    fun expireAlertsIfNeeded(nowMs: Long = System.currentTimeMillis()): Boolean {
+        synchronized(lock) {
+            var changed = false
+            matchesMap.entries.forEach { entry ->
+                val m = entry.value
+                val alertExpired = m.activePillAlert != null && !m.activePillAlert.isActive(nowMs)
+                val legacyExpired = (m.goalHighlightSide != null || m.goalHighlightUntilMs > 0L) &&
+                    m.goalHighlightUntilMs <= nowMs
+                if (alertExpired || legacyExpired) {
+                    entry.setValue(
+                        m.copy(
+                            goalHighlightSide = null,
+                            goalHighlightUntilMs = 0L,
+                            activePillAlert = null
+                        )
+                    )
+                    changed = true
+                }
+            }
+            if (changed) {
+                emitAndPersistLocked()
+            }
+            return changed
+        }
+    }
+
+    fun ingestEspnLiveCandidate(
+        candidate: EspnLiveMatchCandidate,
+        nowMs: Long = System.currentTimeMillis()
+    ): LiveMatch {
+        synchronized(lock) {
+            matchesMap.entries.removeAll { it.value.isDemo }
+
+            val canonicalHome = TeamAliasRegistry.resolveSearchAlias(candidate.homeTeam)
+            val canonicalAway = TeamAliasRegistry.resolveSearchAlias(candidate.awayTeam)
+            val matchId = TeamIdentityHelper.buildMatchId(canonicalHome, canonicalAway, isDemo = false)
+            val existing = matchesMap[matchId]
+
+            val homeColor = candidate.homeColorHex ?: existing?.homeColorHex
+                ?: CrestBitmapProcessor.deterministicTeamColorHex(candidate.homeTeam)
+            val awayColor = candidate.awayColorHex ?: existing?.awayColorHex
+                ?: CrestBitmapProcessor.deterministicTeamColorHex(candidate.awayTeam)
+
+            val espnEventsNewestFirst = candidate.events
+                .sortedByDescending { it.minuteSortValue }
+                .map { ev ->
+                    MatchEvent(
+                        id = UUID.randomUUID().toString(),
+                        type = if (ev.isRedCard) MatchEventType.RED_CARD else MatchEventType.GOAL,
+                        side = ev.side,
+                        minuteDisplay = ev.minuteDisplay,
+                        description = if (ev.isRedCard) "Espulsione ${ev.description}" else ev.description,
+                        timestampMs = nowMs
+                    )
+                }
+
+            val timeline = if (espnEventsNewestFirst.isNotEmpty()) {
+                (espnEventsNewestFirst + MatchEvent(
+                    id = UUID.randomUUID().toString(),
+                    type = MatchEventType.KICKOFF,
+                    side = EventSide.NEUTRAL,
+                    minuteDisplay = "1'",
+                    description = "Calcio d'inizio",
+                    timestampMs = nowMs
+                )).take(MAX_TIMELINE_EVENTS)
+            } else {
+                listOf(
+                    MatchEvent(
+                        id = UUID.randomUUID().toString(),
+                        type = if (candidate.period == MatchPeriod.HALF_TIME) MatchEventType.HALFTIME else MatchEventType.KICKOFF,
+                        side = EventSide.NEUTRAL,
+                        minuteDisplay = candidate.minuteDisplay,
+                        description = if (candidate.period == MatchPeriod.HALF_TIME) "Intervallo" else "Agganciata live da ESPN",
+                        timestampMs = nowMs
+                    )
+                )
+            }
+
+            val liveMatch = LiveMatch(
+                id = matchId,
+                homeTeam = candidate.homeTeam,
+                awayTeam = candidate.awayTeam,
+                homeCode = TeamIdentityHelper.generateTeamCode(candidate.homeTeam),
+                awayCode = TeamIdentityHelper.generateTeamCode(candidate.awayTeam),
+                homeScore = candidate.homeScore,
+                awayScore = candidate.awayScore,
+                period = candidate.period,
+                anchorMinute = candidate.minute,
+                anchorAddedMinute = candidate.addedMinute,
+                anchorTimestampMs = nowMs,
+                hasExplicitMinute = true,
+                timeline = timeline,
+                lastGoalSide = espnEventsNewestFirst.firstOrNull { it.type == MatchEventType.GOAL }?.side ?: existing?.lastGoalSide,
+                homeColorHex = homeColor,
+                awayColorHex = awayColor,
+                competitionName = candidate.competitionName,
+                matchdayOrRound = candidate.matchdayOrRound,
+                competitionAccentHex = candidate.competitionAccentHex,
+                homeRank = candidate.homeRank,
+                awayRank = candidate.awayRank,
+                isKnockout = candidate.isKnockout,
+                isDemo = false,
+                updatedAtMs = nowMs,
+                startedAtMs = existing?.startedAtMs ?: nowMs
+            )
+            matchesMap[matchId] = liveMatch
+            _activeMatchId.value = matchId
+            emitAndPersistLocked()
+            return liveMatch
+        }
+    }
+
     fun clearGoalHighlight(matchId: String) {
         synchronized(lock) {
             val current = matchesMap[matchId] ?: return
@@ -908,11 +1021,32 @@ object MatchStateRepository {
                 colorHex = "#38BDF8",
                 untilMs = nowMs + 4000L
             )
+            MatchEventType.VAR_CHECK -> PillEventAlert(
+                type = MatchEventType.VAR_CHECK,
+                side = side,
+                label = "VAR?",
+                colorHex = "#A855F7",
+                untilMs = nowMs + 5000L
+            )
             MatchEventType.VAR_DISALLOWED -> PillEventAlert(
                 type = MatchEventType.VAR_DISALLOWED,
                 side = side,
                 label = "VAR",
                 colorHex = "#F97316",
+                untilMs = nowMs + 5000L
+            )
+            MatchEventType.PENALTY_AWARDED -> PillEventAlert(
+                type = MatchEventType.PENALTY_AWARDED,
+                side = side,
+                label = "RIGORE",
+                colorHex = "#F59E0B",
+                untilMs = nowMs + 5000L
+            )
+            MatchEventType.VAR_PENALTY -> PillEventAlert(
+                type = MatchEventType.VAR_PENALTY,
+                side = side,
+                label = "RIG VAR",
+                colorHex = "#EC4899",
                 untilMs = nowMs + 5000L
             )
             MatchEventType.ADDED_TIME -> PillEventAlert(

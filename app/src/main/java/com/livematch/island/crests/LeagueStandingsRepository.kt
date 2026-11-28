@@ -1,13 +1,52 @@
 package com.livematch.island.crests
 
 import android.content.Context
+import com.livematch.island.engine.MatchClock
+import com.livematch.island.model.EventSide
+import com.livematch.island.model.MatchPeriod
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+
+data class EspnLiveScorer(
+    val side: EventSide,
+    val minuteDisplay: String,
+    val minuteSortValue: Int,
+    val description: String,
+    val isRedCard: Boolean = false
+)
+
+data class EspnLiveMatchCandidate(
+    val espnEventId: String,
+    val leagueCode: String,
+    val competitionName: String,
+    val matchdayOrRound: String,
+    val competitionAccentHex: String,
+    val homeTeam: String,
+    val awayTeam: String,
+    val homeScore: Int,
+    val awayScore: Int,
+    val minuteDisplay: String,
+    val minute: Int,
+    val addedMinute: Int,
+    val period: MatchPeriod,
+    val homeRank: Int?,
+    val awayRank: Int?,
+    val isKnockout: Boolean,
+    val homeLogoUrl: String?,
+    val awayLogoUrl: String?,
+    val homeColorHex: String?,
+    val awayColorHex: String?,
+    val events: List<EspnLiveScorer>
+)
 
 data class EspnMatchEnrichment(
     val competitionName: String,
@@ -36,12 +75,15 @@ object LeagueStandingsRepository {
 
     val supportedLeagues = listOf(
         SupportedLeague("ita.1", "Serie A", "#0EA5E9"),
+        SupportedLeague("ita.2", "Serie B", "#38BDF8"),
         SupportedLeague("uefa.champions", "Champions League", "#2563EB"),
+        SupportedLeague("uefa.europa", "Europa League", "#F97316"),
+        SupportedLeague("uefa.europa.conf", "Conference League", "#10B981"),
         SupportedLeague("esp.1", "La Liga", "#F43F5E"),
         SupportedLeague("eng.1", "Premier League", "#8B5CF6"),
         SupportedLeague("ger.1", "Bundesliga", "#EF4444"),
         SupportedLeague("fra.1", "Ligue 1", "#14B8A6"),
-        SupportedLeague("uefa.europa", "Europa League", "#F97316"),
+        SupportedLeague("usa.1", "MLS", "#EC4899"),
         SupportedLeague("ita.coppa_italia", "Coppa Italia", "#10B981", isKnockoutDefault = true)
     )
 
@@ -62,10 +104,239 @@ object LeagueStandingsRepository {
         val lower = name.lowercase()
         return supportedLeagues.firstOrNull { lower.contains(it.displayName.lowercase()) }?.accentHex
             ?: when {
+                lower.contains("serie b") -> "#38BDF8"
                 lower.contains("conference") -> "#10B981"
                 lower.contains("supercoppa") -> "#F59E0B"
+                lower.contains("mls") -> "#EC4899"
                 else -> "#38BDF8"
             }
+    }
+
+    suspend fun fetchLiveScoreboardMatches(): List<EspnLiveMatchCandidate> = withContext(Dispatchers.IO) {
+        coroutineScope {
+            supportedLeagues.map { league ->
+                async {
+                    val raw = httpGet("https://site.api.espn.com/apis/site/v2/sports/soccer/${league.espnCode}/scoreboard")
+                    if (raw.isNullOrBlank()) emptyList()
+                    else parseLiveMatchesFromScoreboardJson(league, raw)
+                }
+            }.awaitAll().flatten()
+        }
+    }
+
+    internal fun parseLiveMatchesFromScoreboardJson(
+        league: SupportedLeague,
+        scoreboardRaw: String
+    ): List<EspnLiveMatchCandidate> {
+        if (scoreboardRaw.isBlank()) return emptyList()
+        val results = ArrayList<EspnLiveMatchCandidate>()
+        try {
+            val root = JSONObject(scoreboardRaw)
+            val weekNum = root.optJSONObject("week")?.optInt("number", 0)?.takeIf { it > 0 }
+            val events = root.optJSONArray("events") ?: return emptyList()
+
+            for (i in 0 until events.length()) {
+                val ev = events.optJSONObject(i) ?: continue
+                val eventId = ev.optString("id").ifBlank { "${league.espnCode}_$i" }
+                val comps = ev.optJSONArray("competitions") ?: continue
+                val comp = comps.optJSONObject(0) ?: continue
+                val statusObj = comp.optJSONObject("status") ?: ev.optJSONObject("status") ?: continue
+                val typeObj = statusObj.optJSONObject("type") ?: continue
+                val state = typeObj.optString("state").lowercase(Locale.ROOT)
+                val statusName = typeObj.optString("name").uppercase(Locale.ROOT)
+                if (state != "in") continue
+                if (statusName.contains("FINAL") || statusName.contains("FULL_TIME") || statusName.contains("POST")) continue
+
+                val competitors = comp.optJSONArray("competitors") ?: continue
+                if (competitors.length() < 2) continue
+
+                var homeObj: JSONObject? = null
+                var awayObj: JSONObject? = null
+                for (c in 0 until competitors.length()) {
+                    val item = competitors.optJSONObject(c) ?: continue
+                    when (item.optString("homeAway")) {
+                        "home" -> homeObj = item
+                        "away" -> awayObj = item
+                    }
+                }
+                if (homeObj == null || awayObj == null) continue
+
+                val hTeamObj = homeObj.optJSONObject("team") ?: continue
+                val aTeamObj = awayObj.optJSONObject("team") ?: continue
+                val homeName = hTeamObj.optString("shortDisplayName")
+                    .ifBlank { hTeamObj.optString("displayName") }
+                    .ifBlank { hTeamObj.optString("name") }
+                    .trim()
+                val awayName = aTeamObj.optString("shortDisplayName")
+                    .ifBlank { aTeamObj.optString("displayName") }
+                    .ifBlank { aTeamObj.optString("name") }
+                    .trim()
+                if (homeName.isBlank() || awayName.isBlank()) continue
+
+                val homeId = homeObj.optString("id").ifBlank { hTeamObj.optString("id") }
+                val awayId = awayObj.optString("id").ifBlank { aTeamObj.optString("id") }
+                val homeScore = homeObj.optString("score").toIntOrNull() ?: homeObj.optInt("score", 0)
+                val awayScore = awayObj.optString("score").toIntOrNull() ?: awayObj.optInt("score", 0)
+
+                val displayClock = statusObj.optString("displayClock").trim()
+                val clockSecs = statusObj.optDouble("clock", 0.0)
+                val (period, min, added) = parseEspnClockAndPeriod(statusName, displayClock, clockSecs)
+                val minuteDisplay = MatchClock.formatMinuteLabel(min, added, period)
+
+                val roundText = comp.optJSONObject("type")?.optString("text").orEmpty()
+                val noteHeadline = comp.optJSONArray("notes")?.optJSONObject(0)?.optString("headline").orEmpty()
+                val matchdayLabel = when {
+                    noteHeadline.isNotBlank() -> translateRoundLabel(noteHeadline)
+                    roundText.isNotBlank() && !roundText.equals("Standard", true) -> translateRoundLabel(roundText)
+                    weekNum != null -> "Giornata $weekNum"
+                    else -> ""
+                }
+                val isKnockout = league.isKnockoutDefault ||
+                    matchdayLabel.contains("Ottavi", true) ||
+                    matchdayLabel.contains("Quarti", true) ||
+                    matchdayLabel.contains("Semifinale", true) ||
+                    matchdayLabel.contains("Finale", true)
+
+                val homeRank = homeObj.optJSONObject("curatedRank")?.optInt("current", 0)?.takeIf { it > 0 }
+                    ?: homeObj.optInt("rank", 0).takeIf { it > 0 }
+                val awayRank = awayObj.optJSONObject("curatedRank")?.optInt("current", 0)?.takeIf { it > 0 }
+                    ?: awayObj.optInt("rank", 0).takeIf { it > 0 }
+
+                val hLogo = hTeamObj.optString("logo").takeIf { it.startsWith("http") }
+                val aLogo = aTeamObj.optString("logo").takeIf { it.startsWith("http") }
+                val hColor = normalizeEspnHexColor(hTeamObj.optString("color"))
+                val aColor = normalizeEspnHexColor(aTeamObj.optString("color"))
+
+                val parsedEvents = parseEspnDetails(comp, homeId, awayId)
+
+                results.add(
+                    EspnLiveMatchCandidate(
+                        espnEventId = eventId,
+                        leagueCode = league.espnCode,
+                        competitionName = league.displayName,
+                        matchdayOrRound = matchdayLabel,
+                        competitionAccentHex = league.accentHex,
+                        homeTeam = homeName,
+                        awayTeam = awayName,
+                        homeScore = homeScore,
+                        awayScore = awayScore,
+                        minuteDisplay = minuteDisplay,
+                        minute = min,
+                        addedMinute = added,
+                        period = period,
+                        homeRank = if (isKnockout) null else homeRank,
+                        awayRank = if (isKnockout) null else awayRank,
+                        isKnockout = isKnockout,
+                        homeLogoUrl = hLogo,
+                        awayLogoUrl = aLogo,
+                        homeColorHex = hColor,
+                        awayColorHex = aColor,
+                        events = parsedEvents
+                    )
+                )
+            }
+        } catch (_: Throwable) {
+        }
+        return results
+    }
+
+    private fun parseEspnClockAndPeriod(
+        statusName: String,
+        displayClock: String,
+        clockSecs: Double
+    ): Triple<MatchPeriod, Int, Int> {
+        if (statusName.contains("HALFTIME") || displayClock.equals("HT", true)) {
+            return Triple(MatchPeriod.HALF_TIME, 45, 0)
+        }
+        if (statusName.contains("SHOOTOUT") || displayClock.equals("PEN", true)) {
+            return Triple(MatchPeriod.PENALTIES, 120, 0)
+        }
+        val cleanClock = displayClock.replace("'+", "+").replace("’+", "+").trim()
+        val addedMatch = Regex("""(\d{1,3})\+(\d{1,2})""").find(cleanClock)
+        val regMatch = Regex("""(\d{1,3})""").find(cleanClock)
+        val parsedMin = addedMatch?.groupValues?.get(1)?.toIntOrNull()
+            ?: regMatch?.groupValues?.get(1)?.toIntOrNull()
+            ?: (clockSecs / 60.0).toInt().coerceAtLeast(1)
+        val parsedAdded = addedMatch?.groupValues?.get(2)?.toIntOrNull() ?: 0
+
+        val isExtraTime = statusName.contains("OVERTIME") || statusName.contains("EXTRA")
+        if (isExtraTime) {
+            return Triple(MatchPeriod.EXTRA_TIME, parsedMin.coerceIn(91, 125), parsedAdded)
+        }
+        val isSecondHalf = statusName.contains("SECOND_HALF") || parsedMin >= 46
+        if (isSecondHalf) {
+            return if (parsedMin > 90 && parsedAdded == 0) {
+                Triple(MatchPeriod.SECOND_HALF, 90, (parsedMin - 90).coerceAtLeast(1))
+            } else {
+                Triple(MatchPeriod.SECOND_HALF, parsedMin.coerceIn(46, 90), parsedAdded)
+            }
+        }
+        return if (parsedMin > 45 && parsedAdded == 0) {
+            Triple(MatchPeriod.FIRST_HALF, 45, (parsedMin - 45).coerceAtLeast(1))
+        } else {
+            Triple(MatchPeriod.FIRST_HALF, parsedMin.coerceIn(1, 45), parsedAdded)
+        }
+    }
+
+    private fun parseEspnDetails(
+        comp: JSONObject,
+        homeId: String,
+        awayId: String
+    ): List<EspnLiveScorer> {
+        val details = comp.optJSONArray("details") ?: return emptyList()
+        val list = ArrayList<EspnLiveScorer>()
+        for (i in 0 until details.length()) {
+            val d = details.optJSONObject(i) ?: continue
+            val isGoal = d.optBoolean("scoringPlay", false)
+            val isRed = d.optBoolean("redCard", false)
+            if (!isGoal && !isRed) continue
+
+            val teamId = d.optJSONObject("team")?.optString("id").orEmpty()
+            val side = when (teamId) {
+                homeId -> EventSide.HOME
+                awayId -> EventSide.AWAY
+                else -> EventSide.NEUTRAL
+            }
+            if (side == EventSide.NEUTRAL) continue
+
+            val clockObj = d.optJSONObject("clock")
+            val rawClock = clockObj?.optString("displayValue").orEmpty().replace("'+", "+").trim()
+            val secs = clockObj?.optDouble("value", 0.0) ?: 0.0
+            val sortMin = Regex("""\d{1,3}""").find(rawClock)?.value?.toIntOrNull()
+                ?: (secs / 60.0).toInt().coerceAtLeast(1)
+            val displayMin = rawClock.ifBlank { "${sortMin}'" }.let {
+                if (it.endsWith("'")) it else "$it'"
+            }
+
+            val athlete = d.optJSONArray("athletesInvolved")?.optJSONObject(0)
+            val playerName = athlete?.optString("shortName")
+                ?.ifBlank { athlete.optString("displayName") }
+                ?.trim()
+                .orEmpty()
+                .ifBlank { if (isRed) "Espulsione" else "Gol" }
+            val tags = buildString {
+                if (isGoal && d.optBoolean("ownGoal", false)) append(" (Aut.)")
+                if (isGoal && d.optBoolean("penaltyKick", false)) append(" (Rig.)")
+            }
+
+            list.add(
+                EspnLiveScorer(
+                    side = side,
+                    minuteDisplay = displayMin,
+                    minuteSortValue = sortMin,
+                    description = "$playerName$tags",
+                    isRedCard = isRed && !isGoal
+                )
+            )
+        }
+        return list.sortedBy { it.minuteSortValue }
+    }
+
+    private fun normalizeEspnHexColor(raw: String): String? {
+        val hex = raw.trim().removePrefix("#")
+        if (hex.length != 6) return null
+        if (!hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return null
+        return "#${hex.uppercase(Locale.ROOT)}"
     }
 
     suspend fun enrichMatchFromEspn(

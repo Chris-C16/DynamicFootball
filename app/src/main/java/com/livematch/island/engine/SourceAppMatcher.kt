@@ -13,6 +13,10 @@ data class InstalledAppInfo(
 
 object SourceAppMatcher {
     private val defaultHints = listOf("diretta", "flashscore", "livesport")
+    private val liveScoreCandidateHints = listOf(
+        "diretta", "flashscore", "livesport", "sofascore",
+        "fotmob", "onefootball", "365scores", "besoccer", "aiscore"
+    )
 
     fun isSupportedSourcePackage(packageName: String, manualPackageFilter: String): Boolean {
         val pkgLower = packageName.trim().lowercase()
@@ -28,6 +32,14 @@ object SourceAppMatcher {
     fun isRecommendedSportPackage(packageName: String): Boolean {
         val pkgLower = packageName.lowercase()
         return defaultHints.any { pkgLower.contains(it) }
+    }
+
+    fun isLiveScoreAppCandidate(packageName: String, appLabel: String = ""): Boolean {
+        val pkgLower = packageName.trim().lowercase()
+        val labelLower = appLabel.trim().lowercase()
+        return liveScoreCandidateHints.any { hint ->
+            pkgLower.contains(hint) || labelLower.contains(hint)
+        }
     }
 
     fun listInstalledCandidateApps(context: Context): List<InstalledAppInfo> {
@@ -56,6 +68,8 @@ object SourceAppMatcher {
             } catch (_: Throwable) {
                 pkg
             }
+            if (!isLiveScoreAppCandidate(pkg, label)) continue
+
             val recommended = isRecommendedSportPackage(pkg) ||
                 label.lowercase().let { l -> defaultHints.any { l.contains(it) } }
             results.add(

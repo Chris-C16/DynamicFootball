@@ -52,6 +52,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -61,19 +62,26 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.livematch.island.AppPreferences
 import com.livematch.island.PillDisplayMode
+import com.livematch.island.crests.EspnLiveMatchCandidate
+import com.livematch.island.crests.LeagueStandingsRepository
 import com.livematch.island.crests.TeamCrestRepository
 import com.livematch.island.engine.ClockDisplay
 import com.livematch.island.engine.DirettaListenerService
 import com.livematch.island.engine.MatchClock
 import com.livematch.island.engine.MatchStateRepository
+import com.livematch.island.island.CompetitionIconResolver
 import com.livematch.island.island.IslandEventIcons
 import com.livematch.island.island.MatchIslandForegroundService
 import com.livematch.island.model.EventSide
 import com.livematch.island.model.LiveMatch
 import com.livematch.island.model.MatchEvent
 import com.livematch.island.model.MatchEventType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(
@@ -99,6 +107,60 @@ fun HomeScreen(
 
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showMyTeamsSheet by remember { mutableStateOf(false) }
+    var liveEspnCandidates by remember { mutableStateOf<List<EspnLiveMatchCandidate>?>(null) }
+    var isLoadingLiveEspn by remember { mutableStateOf(false) }
+    var liveEspnError by remember { mutableStateOf<String?>(null) }
+
+    fun triggerOnDemandLiveSearch() {
+        if (isLoadingLiveEspn) return
+        isLoadingLiveEspn = true
+        liveEspnError = null
+        scope.launch {
+            val found = runCatching { LeagueStandingsRepository.fetchLiveScoreboardMatches() }
+            found.onSuccess { list ->
+                liveEspnCandidates = list
+                if (list.isEmpty()) {
+                    liveEspnError = "Nessuna partita attualmente in corso nei campionati principali."
+                }
+            }.onFailure {
+                liveEspnError = "Errore di rete durante il recupero delle partite live."
+            }
+            isLoadingLiveEspn = false
+        }
+    }
+
+    fun attachEspnLiveCandidate(candidate: EspnLiveMatchCandidate) {
+        val nowAttach = System.currentTimeMillis()
+        val liveMatch = MatchStateRepository.ingestEspnLiveCandidate(candidate, nowAttach)
+        MatchIslandForegroundService.syncNow(
+            context = context,
+            forceFloat = false,
+            isCriticalEvent = true,
+            forceNotify = true
+        )
+        scope.launch(Dispatchers.IO) {
+            val (hc, ac) = coroutineScope {
+                val hDef = async {
+                    TeamCrestRepository.getOrFetchCrest(context, candidate.homeTeam, candidate.homeLogoUrl)
+                }
+                val aDef = async {
+                    TeamCrestRepository.getOrFetchCrest(context, candidate.awayTeam, candidate.awayLogoUrl)
+                }
+                hDef.await() to aDef.await()
+            }
+            MatchStateRepository.updateTeamCrestColors(
+                matchId = liveMatch.id,
+                homeColorHex = candidate.homeColorHex ?: hc.dominantColorHex,
+                awayColorHex = candidate.awayColorHex ?: ac.dominantColorHex
+            )
+            MatchIslandForegroundService.syncNow(
+                context = context,
+                forceFloat = false,
+                isCriticalEvent = false,
+                forceNotify = true
+            )
+        }
+    }
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(activeMatch?.id, activeMatch?.updatedAtMs) {
@@ -312,9 +374,28 @@ fun HomeScreen(
                 shaderFailed = shaderFailed,
                 font = font,
                 onBounds = { heroCardBounds = it },
+                onSearchLiveNow = { triggerOnDemandLiveSearch() },
+                isSearchingLive = isLoadingLiveEspn,
                 onCloseMatch = { matchId ->
                     MatchStateRepository.removeMatch(matchId)
                     MatchIslandForegroundService.syncNow(context, forceFloat = false)
+                }
+            )
+
+            Spacer(Modifier.height(12.dp))
+
+            // Aggancio on-demand Partite Live Ora (ESPN Scoreboard - zero polling in background)
+            LiveEspnFinderCard(
+                candidates = liveEspnCandidates,
+                isLoading = isLoadingLiveEspn,
+                errorMessage = liveEspnError,
+                shaderFailed = shaderFailed,
+                font = font,
+                onSearchClick = { triggerOnDemandLiveSearch() },
+                onSelectCandidate = { candidate -> attachEspnLiveCandidate(candidate) },
+                onClearResults = {
+                    liveEspnCandidates = null
+                    liveEspnError = null
                 }
             )
 
@@ -486,6 +567,8 @@ private fun ActiveMatchHeroCard(
     shaderFailed: Boolean,
     font: FontFamily,
     onBounds: (Rect) -> Unit,
+    onSearchLiveNow: () -> Unit,
+    isSearchingLive: Boolean,
     onCloseMatch: (String) -> Unit
 ) {
     Column(
@@ -506,12 +589,29 @@ private fun ActiveMatchHeroCard(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Ricevi una notifica da Diretta / Flashscore oppure usa il Simulatore in basso per testare subito la pillola HyperIsland.",
+                text = "Ricevi una notifica da Diretta / Flashscore, cerca una partita già iniziata qui sotto oppure usa il Simulatore.",
                 fontFamily = font,
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
                 color = Color(0xFFCBD5E1)
             )
+            Spacer(Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xFF2563EB).copy(alpha = 0.34f))
+                    .border(1.dp, Color(0xFF60A5FA), RoundedCornerShape(50))
+                    .clickable(enabled = !isSearchingLive, onClick = onSearchLiveNow)
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = if (isSearchingLive) "Ricerca partite live in corso..." else "🔍 Cerca partite già iniziate",
+                    fontFamily = font,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.5.sp,
+                    color = Color.White
+                )
+            }
             return@Column
         }
 
@@ -534,13 +634,10 @@ private fun ActiveMatchHeroCard(
                     .border(0.8.dp, compAccent.copy(alpha = 0.55f), RoundedCornerShape(50))
                     .padding(horizontal = 11.dp, vertical = 4.dp)
             ) {
-                val compBmp = remember(match.competitionAccentHex) {
-                    IslandEventIcons.getCompetitionIcon(match.competitionAccentHex).asImageBitmap()
-                }
                 Image(
-                    bitmap = compBmp,
+                    painter = painterResource(id = CompetitionIconResolver.resolveDrawableRes(match.competitionName)),
                     contentDescription = null,
-                    modifier = Modifier.size(14.dp)
+                    modifier = Modifier.size(15.dp)
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
@@ -761,10 +858,14 @@ private fun TimelineEventRow(
     }
     val accent = when (event.type) {
         MatchEventType.GOAL -> Color(0xFF4ADE80)
-        MatchEventType.VAR_DISALLOWED -> Color(0xFFFBBF24)
+        MatchEventType.VAR_CHECK -> Color(0xFFC084FC)
+        MatchEventType.VAR_DISALLOWED -> Color(0xFFF97316)
+        MatchEventType.PENALTY_AWARDED -> Color(0xFFF59E0B)
+        MatchEventType.VAR_PENALTY -> Color(0xFFEC4899)
         MatchEventType.YELLOW_CARD -> Color(0xFFFACC15)
         MatchEventType.RED_CARD, MatchEventType.DOUBLE_YELLOW -> Color(0xFFF87171)
         MatchEventType.SUBSTITUTION -> Color(0xFF38BDF8)
+        MatchEventType.ADDED_TIME -> Color(0xFF14B8A6)
         else -> Color(0xFF93C5FD)
     }
     val eventIconBitmap = remember(event.type) {
@@ -834,6 +935,173 @@ private fun CrestImage(bitmap: Bitmap?, size: Dp) {
                 .clip(CircleShape)
                 .background(Color.White.copy(alpha = 0.14f))
         )
+    }
+}
+
+@Composable
+private fun LiveEspnFinderCard(
+    candidates: List<EspnLiveMatchCandidate>?,
+    isLoading: Boolean,
+    errorMessage: String?,
+    shaderFailed: Boolean,
+    font: FontFamily,
+    onSearchClick: () -> Unit,
+    onSelectCandidate: (EspnLiveMatchCandidate) -> Unit,
+    onClearResults: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .iosGlassFallbackSurface(shaderFailed, RoundedCornerShape(24.dp), tintAlpha = 0.42f)
+            .iosGlassSurfaceBorder(RoundedCornerShape(24.dp))
+            .padding(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "PARTITE LIVE ORA (ON-DEMAND)",
+                    fontFamily = font,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.5.sp,
+                    letterSpacing = 0.8.sp,
+                    color = Color(0xFF94A3B8)
+                )
+                Text(
+                    text = "Aggancia gare già iniziate senza consumare batteria",
+                    fontFamily = font,
+                    fontSize = 11.5.sp,
+                    color = Color(0xFFCBD5E1)
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xFF2563EB).copy(alpha = 0.36f))
+                    .border(1.dp, Color(0xFF60A5FA), RoundedCornerShape(50))
+                    .clickable(enabled = !isLoading, onClick = onSearchClick)
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    text = if (isLoading) "Ricerca..." else if (candidates == null) "Cerca partite già iniziate" else "↻ Aggiorna",
+                    fontFamily = font,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.5.sp,
+                    color = Color.White
+                )
+            }
+        }
+
+        if (!errorMessage.isNullOrBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = errorMessage,
+                fontFamily = font,
+                fontSize = 12.sp,
+                color = Color(0xFFFDE68A)
+            )
+        }
+
+        if (!candidates.isNullOrEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${candidates.size} partite live trovate — tocca per agganciare:",
+                    fontFamily = font,
+                    fontSize = 11.sp,
+                    color = Color(0xFF94A3B8)
+                )
+                Text(
+                    text = "Chiudi elenco",
+                    fontFamily = font,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp,
+                    color = Color(0xFF93C5FD),
+                    modifier = Modifier.clickable(onClick = onClearResults)
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                candidates.forEach { c ->
+                    val scorersSummary = c.events.joinToString(" • ") { ev ->
+                        val icon = if (ev.isRedCard) "🟥" else "⚽"
+                        "$icon ${ev.minuteDisplay} ${ev.description}"
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.White.copy(alpha = 0.06f))
+                            .border(0.8.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(16.dp))
+                            .clickable { onSelectCandidate(c) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(id = CompetitionIconResolver.resolveDrawableRes(c.competitionName)),
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(9.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = listOf(c.competitionName, c.matchdayOrRound).filter { it.isNotBlank() }.joinToString(" • "),
+                                fontFamily = font,
+                                fontSize = 10.5.sp,
+                                color = Color(0xFF94A3B8),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${c.homeTeam} ${c.homeScore} - ${c.awayScore} ${c.awayTeam}",
+                                fontFamily = font,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (scorersSummary.isNotBlank()) {
+                                Text(
+                                    text = scorersSummary,
+                                    fontFamily = font,
+                                    fontSize = 11.sp,
+                                    color = Color(0xFFCBD5E1),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = c.minuteDisplay,
+                                fontFamily = font,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 12.sp,
+                                color = Color(0xFF4ADE80)
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "Aggancia",
+                                fontFamily = font,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.5.sp,
+                                color = Color(0xFF93C5FD)
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

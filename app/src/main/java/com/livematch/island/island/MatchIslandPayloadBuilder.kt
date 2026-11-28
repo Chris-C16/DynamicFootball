@@ -245,6 +245,8 @@ object MatchIslandPayloadBuilder {
             put("param_island", paramIsland)
         }
 
+        val teamHighlights = IslandMatchHighlightsFormatter.formatTeamHighlights(match)
+
         val dedupKey = listOf(
             match.id,
             "${match.homeScore}-${match.awayScore}",
@@ -260,6 +262,8 @@ object MatchIslandPayloadBuilder {
             (totalMatchCount >= 2).toString(),
             match.latestEventSummary(),
             match.latestEvent()?.type?.name.orEmpty(),
+            teamHighlights.homeText,
+            teamHighlights.awayText,
             match.competitionHeaderText(),
             match.homeRank?.toString().orEmpty(),
             match.awayRank?.toString().orEmpty(),

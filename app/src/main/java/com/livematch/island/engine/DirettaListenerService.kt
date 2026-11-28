@@ -89,6 +89,7 @@ class DirettaListenerService : NotificationListenerService() {
             }
 
             if (isRunning()) {
+                instance?.importActiveNotifications()
                 if (MatchStateRepository.getSnapshotMatches().isNotEmpty()) {
                     MatchIslandForegroundService.syncNow(appCtx, forceFloat = false, isCriticalEvent = true)
                 }
@@ -144,8 +145,28 @@ class DirettaListenerService : NotificationListenerService() {
         super.onListenerConnected()
         instance = this
         isServiceConnected.value = true
+        importActiveNotifications()
         if (MatchStateRepository.getSnapshotMatches().isNotEmpty()) {
             MatchIslandForegroundService.syncNow(this, forceFloat = false, isCriticalEvent = true)
+        }
+    }
+
+    private fun importActiveNotifications() {
+        val activeList = runCatching { activeNotifications }.getOrNull() ?: return
+        if (activeList.isEmpty()) return
+        val pkgFilter = AppPreferences.sourcePackageFilter.value
+        val candidates = activeList
+            .filterNotNull()
+            .filter { sbn ->
+                val notif = sbn.notification ?: return@filter false
+                val pkg = sbn.packageName.orEmpty()
+                !NotificationTextExtractor.shouldIgnoreNotification(notif.flags, pkg, packageName) &&
+                    SourceAppMatcher.isSupportedSourcePackage(pkg, pkgFilter)
+            }
+            .sortedBy { it.postTime }
+
+        for (sbn in candidates) {
+            processIncomingStatusBarNotification(sbn, fromActiveScan = true)
         }
     }
 
@@ -169,6 +190,10 @@ class DirettaListenerService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
+        processIncomingStatusBarNotification(sbn, fromActiveScan = false)
+    }
+
+    private fun processIncomingStatusBarNotification(sbn: StatusBarNotification, fromActiveScan: Boolean) {
         val notif = sbn.notification ?: return
         val pkg = sbn.packageName.orEmpty()
 
@@ -210,7 +235,7 @@ class DirettaListenerService : NotificationListenerService() {
         MatchStateRepository.recordRawNotificationLog(
             RawNotificationLogEntry(
                 timestampMs = nowMs,
-                packageName = pkg,
+                packageName = if (fromActiveScan) "$pkg (Tendina)" else pkg,
                 title = extracted.title,
                 text = extracted.orderedPrimaryBodyCandidates().firstOrNull().orEmpty(),
                 details = extracted.compactSummaryForLog(),
@@ -234,7 +259,7 @@ class DirettaListenerService : NotificationListenerService() {
             )
             if (result.changed) anyChanged = true
             if (result.isCriticalEvent) anyCritical = true
-            if (result.goalHighlightTriggered || result.match.isAnyAlertActive(nowMs)) {
+            if (result.goalHighlightTriggered || (!fromActiveScan && result.match.isAnyAlertActive(nowMs))) {
                 anyAlertTriggered = true
             }
 
@@ -277,13 +302,13 @@ class DirettaListenerService : NotificationListenerService() {
         if (anyChanged) {
             MatchIslandForegroundService.syncNow(
                 context = applicationContext,
-                forceFloat = anyAlertTriggered || anyCritical,
-                isCriticalEvent = anyCritical || anyAlertTriggered,
-                forceNotify = anyAlertTriggered || anyCritical
+                forceFloat = !fromActiveScan && (anyAlertTriggered || anyCritical),
+                isCriticalEvent = anyCritical || anyAlertTriggered || fromActiveScan,
+                forceNotify = anyAlertTriggered || anyCritical || fromActiveScan
             )
         }
 
-        if (AppPreferences.silenceDuplicate.value) {
+        if (!fromActiveScan && AppPreferences.silenceDuplicate.value) {
             runCatching { cancelNotification(sbn.key) }
         }
     }

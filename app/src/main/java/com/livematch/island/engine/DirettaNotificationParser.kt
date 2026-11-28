@@ -301,7 +301,19 @@ object DirettaNotificationParser {
         )
         val hasGoalKeyword = containsGoalKeyword(lower)
         val isVar = Regex("""\bvar\b""").containsMatchIn(lower)
-        val isVarDisallowed = isDisallowKeyword || (isVar && !hasGoalKeyword) || (scoreDecreased && !isFullTime)
+        val isVarPenalty = containsAny(
+            lower,
+            "rigore var", "rigore confermato", "rigore dopo var",
+            "var penalty", "penalty confirmed", "var: rigore", "var rigore"
+        )
+        val isVarDisallowed = isDisallowKeyword || (scoreDecreased && !isFullTime)
+        val isVarCheck = !isVarPenalty && !isVarDisallowed && (
+            containsAny(
+                lower,
+                "controllo var", "verifica var", "check var", "var check",
+                "var in corso", "revisione var", "on-field review", "on field review"
+            ) || (isVar && !hasGoalKeyword && !scoreIncreased)
+        )
 
         val isDoubleYellow = containsAny(
             lower,
@@ -332,6 +344,11 @@ object DirettaNotificationParser {
         ) || Regex("""\b(?:RIG|PEN)\b""").containsMatchIn(allText) ||
             (Regex("""\brigori\b""", RegexOption.IGNORE_CASE).containsMatchIn(lower) && !hasGoalKeyword && !isFullTime)
 
+        val isPenaltyAwarded = !isVarPenalty && !isPenalties && !hasGoalKeyword && !scoreIncreased && !isFullTime && (
+            containsAny(lower, "calcio di rigore", "rigore assegnato", "rigore per", "penalty awarded") ||
+                Regex("""\b(?:penalty!?|rigore!?)\b""", RegexOption.IGNORE_CASE).containsMatchIn(lower)
+        )
+
         val isHalfTime = containsAny(
             lower,
             "fine 1° tempo", "fine 1 tempo", "fine primo tempo", "intervallo", "half-time", "half time"
@@ -360,8 +377,11 @@ object DirettaNotificationParser {
         }
 
         val eventType = when {
+            isVarPenalty -> MatchEventType.VAR_PENALTY
             isVarDisallowed -> MatchEventType.VAR_DISALLOWED
+            isVarCheck -> MatchEventType.VAR_CHECK
             scoreIncreased && hasGoalKeyword -> MatchEventType.GOAL
+            isPenaltyAwarded -> MatchEventType.PENALTY_AWARDED
             isDoubleYellow -> MatchEventType.DOUBLE_YELLOW
             isRedCard -> MatchEventType.RED_CARD
             isYellowCard && !hasGoalKeyword -> MatchEventType.YELLOW_CARD
@@ -770,8 +790,17 @@ object DirettaNotificationParser {
                 }
                 (base + suffix).trim()
             }
+            MatchEventType.VAR_CHECK -> {
+                if (sideTeam.isNotBlank()) "Controllo VAR $sideTeam" else "Controllo VAR"
+            }
             MatchEventType.VAR_DISALLOWED -> {
                 if (cleaned.length >= 2) "Gol annullato VAR ($cleaned)" else "Gol annullato (VAR)"
+            }
+            MatchEventType.PENALTY_AWARDED -> {
+                if (sideTeam.isNotBlank()) "Calcio di rigore $sideTeam" else "Calcio di rigore"
+            }
+            MatchEventType.VAR_PENALTY -> {
+                if (sideTeam.isNotBlank()) "Rigore VAR $sideTeam" else "Rigore confermato (VAR)"
             }
             MatchEventType.YELLOW_CARD -> {
                 if (cleaned.length >= 2) "Ammonito $cleaned" else if (sideTeam.isNotBlank()) "Cartellino giallo $sideTeam" else "Cartellino giallo"

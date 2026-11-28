@@ -104,9 +104,39 @@ class MatchIslandForegroundService : Service() {
     }
 
     private val highlightResetRunnable = Runnable {
-        val active = MatchStateRepository.getActiveMatch() ?: return@Runnable
-        MatchStateRepository.clearGoalHighlight(active.id)
+        val now = System.currentTimeMillis()
+        val expired = MatchStateRepository.expireAlertsIfNeeded(now)
+        val active = MatchStateRepository.getActiveMatch()
+        if (active != null && (expired || active.activeAlertAt(now) == null)) {
+            syncJob?.cancel()
+            notifier.notifyInstantResetSync(
+                match = active,
+                totalMatchCount = MatchStateRepository.getSnapshotMatches().size,
+                nowMs = now
+            )
+        }
         performSync(forceFloat = false, isCriticalEvent = false, forceNotify = true)
+    }
+
+    private val alertWatchRunnable = object : Runnable {
+        override fun run() {
+            val now = System.currentTimeMillis()
+            val expired = MatchStateRepository.expireAlertsIfNeeded(now)
+            val active = MatchStateRepository.getActiveMatch()
+            val stillActive = active?.activeAlertAt(now)
+            if (expired) {
+                syncJob?.cancel()
+                notifier.notifyInstantResetSync(
+                    match = active,
+                    totalMatchCount = MatchStateRepository.getSnapshotMatches().size,
+                    nowMs = now
+                )
+                performSync(forceFloat = false, isCriticalEvent = false, forceNotify = true)
+            }
+            if (stillActive != null) {
+                handler.postDelayed(this, 1000L)
+            }
+        }
     }
 
     private val cleanupRunnable = Runnable {
@@ -226,6 +256,7 @@ class MatchIslandForegroundService : Service() {
         forceNotify: Boolean
     ) {
         val now = System.currentTimeMillis()
+        MatchStateRepository.expireAlertsIfNeeded(now)
         MatchStateRepository.cleanupExpiredMatches(now)
 
         val allMatches = MatchStateRepository.getSnapshotMatches()
@@ -287,9 +318,10 @@ class MatchIslandForegroundService : Service() {
                         awayColorHex = ac.dominantColorHex
                     )
                     if (!hc.isFallbackShield || !ac.isFallbackShield) {
+                        val nowPost = System.currentTimeMillis()
+                        MatchStateRepository.expireAlertsIfNeeded(nowPost)
                         val currentActive = MatchStateRepository.getActiveMatch()
                         if (currentActive?.id == targetMatchId) {
-                            val nowPost = System.currentTimeMillis()
                             val currentCount = MatchStateRepository.getSnapshotMatches().size
                             notifier.notifyIfChanged(
                                 match = currentActive,
@@ -309,10 +341,12 @@ class MatchIslandForegroundService : Service() {
 
     private fun scheduleHighlightResetIfNeeded(match: com.livematch.island.model.LiveMatch, nowMs: Long) {
         handler.removeCallbacks(highlightResetRunnable)
+        handler.removeCallbacks(alertWatchRunnable)
         val alert = match.activeAlertAt(nowMs)
         if (alert != null) {
-            val remainingMs = (alert.untilMs - nowMs).coerceAtLeast(300L)
+            val remainingMs = (alert.expiresAtMs - nowMs + 50L).coerceAtLeast(250L)
             handler.postDelayed(highlightResetRunnable, remainingMs)
+            handler.postDelayed(alertWatchRunnable, 1000L)
         }
     }
 

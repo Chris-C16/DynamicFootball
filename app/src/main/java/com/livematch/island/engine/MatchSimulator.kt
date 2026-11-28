@@ -3,10 +3,13 @@ package com.livematch.island.engine
 import android.content.Context
 import com.livematch.island.AppPreferences
 import com.livematch.island.crests.LeagueStandingsRepository
+import com.livematch.island.crests.TeamAliasRegistry
 import com.livematch.island.crests.TeamCrestRepository
 import com.livematch.island.island.MatchIslandForegroundService
+import com.livematch.island.model.EventSide
 import com.livematch.island.model.LiveMatch
 import com.livematch.island.model.RawNotificationLogEntry
+import com.livematch.island.model.TeamIdentityHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -39,6 +42,42 @@ object MatchSimulator {
     @Volatile
     private var nextVarStep = 0
 
+    private val clubPlayers: Map<String, List<String>> = mapOf(
+        "inter milan" to listOf("Lautaro Martinez", "Barella", "Bastoni", "Thuram", "Frattesi", "Mkhitaryan"),
+        "ac milan" to listOf("Rafael Leao", "Pulisic", "Theo Hernandez", "Reijnders", "Fofana", "Chukwueze"),
+        "ssc napoli" to listOf("Lukaku", "Kvaratskhelia", "Di Lorenzo", "McTominay", "Lobotka", "Politano"),
+        "juventus" to listOf("Vlahovic", "Yildiz", "Bremer", "Koopmeiners", "Locatelli", "Conceicao"),
+        "as roma" to listOf("Dybala", "Dovbyk", "Pellegrini", "Mancini", "Kone", "El Shaarawy"),
+        "ss lazio" to listOf("Zaccagni", "Castellanos", "Rovella", "Guendouzi", "Romagnoli", "Isaksen"),
+        "atalanta" to listOf("Lookman", "Retegui", "De Ketelaere", "Ederson", "De Roon", "Zappacosta"),
+        "acf fiorentina" to listOf("Kean", "Gudmundsson", "Beltran", "Dodo", "Cataldi", "Colpani"),
+        "bologna" to listOf("Orsolini", "Castro", "Ferguson", "Ndoye", "Beukema", "Freuler"),
+        "torino" to listOf("Zapata", "Adams", "Ricci", "Vlasic", "Bellanova", "Coco"),
+        "real madrid" to listOf("Bellingham", "Vinicius Jr", "Mbappe", "Valverde", "Rudiger", "Rodrygo"),
+        "barcelona" to listOf("Pedri", "Lamine Yamal", "Lewandowski", "Raphinha", "Araujo", "Gavi"),
+        "atletico madrid" to listOf("Griezmann", "Alvarez", "De Paul", "Gimenez", "Llorente", "Koke"),
+        "liverpool" to listOf("Salah", "Luis Diaz", "Van Dijk", "Mac Allister", "Szoboszlai", "Nunez"),
+        "arsenal" to listOf("Saka", "Odegaard", "Saliba", "Declan Rice", "Havertz", "Martinelli"),
+        "chelsea" to listOf("Palmer", "Jackson", "Enzo Fernandez", "Caicedo", "James", "Neto"),
+        "manchester city" to listOf("Haaland", "Foden", "De Bruyne", "Rodri", "Bernardo Silva", "Doku"),
+        "manchester united" to listOf("Bruno Fernandes", "Rashford", "Hojlund", "Mainoo", "Martinez", "Garnacho"),
+        "bayern munich" to listOf("Kane", "Musiala", "Kimmich", "Sane", "Upamecano", "Olise"),
+        "paris saint germain" to listOf("Dembele", "Barcola", "Vitinha", "Hakimi", "Marquinhos", "Kolo Muani")
+    )
+
+    private fun pickPlayer(teamName: String, index: Int): String {
+        val canonical = TeamAliasRegistry.resolveSearchAlias(teamName).lowercase()
+        val slugKey = canonical.replace("-", " ").trim()
+        val roster = clubPlayers[slugKey] ?: clubPlayers.entries.firstOrNull { (k, _) ->
+            slugKey.contains(k) || k.contains(slugKey)
+        }?.value
+        if (roster != null && roster.isNotEmpty()) {
+            return roster[index.mod(roster.size)]
+        }
+        val code = TeamIdentityHelper.generateTeamCode(teamName)
+        return "Giocatore $code"
+    }
+
     fun simulateKickoff(context: Context, scope: CoroutineScope, config: SimulatorConfig = SimulatorConfig()) {
         simulateNotification(
             context = context,
@@ -56,12 +95,14 @@ object MatchSimulator {
         val nextH = (current?.homeScore ?: 0) + 1
         val nextA = current?.awayScore ?: 0
         val min = currentMinuteOr(current, 68)
+        val scorer = pickPlayer(home, nextH - 1)
         simulateNotification(
             context = context,
             scope = scope,
             config = config.copy(homeTeam = home, awayTeam = away),
             title = "GOL! $home $nextH - $nextA $away",
-            body = "$min' Lautaro Martinez"
+            body = "$min' $scorer",
+            sideTag = "CASA"
         )
     }
 
@@ -72,76 +113,121 @@ object MatchSimulator {
         val nextH = current?.homeScore ?: 0
         val nextA = (current?.awayScore ?: 0) + 1
         val min = currentMinuteOr(current, 74)
+        val scorer = pickPlayer(away, nextA - 1)
         simulateNotification(
             context = context,
             scope = scope,
             config = config.copy(homeTeam = home, awayTeam = away),
             title = "GOL! $home $nextH - $nextA $away",
-            body = "$min' Rafael Leao"
+            body = "$min' $scorer",
+            sideTag = "OSPITE"
         )
     }
 
-    fun simulateYellowCard(context: Context, scope: CoroutineScope, config: SimulatorConfig = SimulatorConfig()) {
+    fun simulateYellowCard(
+        context: Context,
+        scope: CoroutineScope,
+        config: SimulatorConfig = SimulatorConfig(),
+        targetSide: EventSide? = null
+    ) {
         val current = matchingOrActive(config)
         val home = current?.homeTeam ?: config.homeTeam
         val away = current?.awayTeam ?: config.awayTeam
         val h = current?.homeScore ?: 1
         val a = current?.awayScore ?: 0
         val min = currentMinuteOr(current, 42)
-        val isHome = nextYellowHome
-        nextYellowHome = !isHome
-        val body = if (isHome) {
-            "🟨 $min' Ammonizione Barella ($home)"
-        } else {
-            "🟨 $min' Ammonizione Tomori ($away)"
+        val isHome = when (targetSide) {
+            EventSide.HOME -> true
+            EventSide.AWAY -> false
+            else -> nextYellowHome.also { nextYellowHome = !it }
         }
+        val team = if (isHome) home else away
+        val player = pickPlayer(team, 1)
         simulateNotification(
             context = context,
             scope = scope,
             config = config.copy(homeTeam = home, awayTeam = away),
             title = "$home $h - $a $away",
-            body = body,
+            body = "🟨 $min' Ammonizione $player ($team)",
             sideTag = if (isHome) "CASA" else "OSPITE"
         )
     }
 
-    fun simulateRedCard(context: Context, scope: CoroutineScope, config: SimulatorConfig = SimulatorConfig()) {
+    fun simulateRedCard(
+        context: Context,
+        scope: CoroutineScope,
+        config: SimulatorConfig = SimulatorConfig(),
+        targetSide: EventSide? = null
+    ) {
         val current = matchingOrActive(config)
         val home = current?.homeTeam ?: config.homeTeam
         val away = current?.awayTeam ?: config.awayTeam
         val h = current?.homeScore ?: 1
         val a = current?.awayScore ?: 0
         val min = currentMinuteOr(current, 52)
-        val isHome = nextRedHome
-        nextRedHome = !isHome
-        val body = if (isHome) {
-            "🟥 $min' Espulsione Bastoni ($home)"
-        } else {
-            "🟥 $min' Espulsione Theo Hernandez ($away)"
+        val isHome = when (targetSide) {
+            EventSide.HOME -> true
+            EventSide.AWAY -> false
+            else -> nextRedHome.also { nextRedHome = !it }
         }
+        val team = if (isHome) home else away
+        val player = pickPlayer(team, 2)
         simulateNotification(
             context = context,
             scope = scope,
             config = config.copy(homeTeam = home, awayTeam = away),
             title = "$home $h - $a $away",
-            body = body,
+            body = "🟥 $min' Espulsione $player ($team)",
             sideTag = if (isHome) "CASA" else "OSPITE"
         )
     }
 
-    fun simulateSubstitution(context: Context, scope: CoroutineScope, config: SimulatorConfig = SimulatorConfig()) {
+    fun simulateSubstitution(
+        context: Context,
+        scope: CoroutineScope,
+        config: SimulatorConfig = SimulatorConfig(),
+        targetSide: EventSide? = null
+    ) {
         val current = matchingOrActive(config)
         val home = current?.homeTeam ?: config.homeTeam
         val away = current?.awayTeam ?: config.awayTeam
         val h = current?.homeScore ?: 1
         val a = current?.awayScore ?: 1
         val min = currentMinuteOr(current, 64)
-        val isHome = nextSubHome
-        nextSubHome = !isHome
-        val body = if (isHome) {
-            "🔄 $min' Sostituzione Frattesi per Mkhitaryan ($home)"
-        } else {
-            "🔄 $min' Sostituzione Pulisic per Chukwueze ($away)"
+        val isHome = when (targetSide) {
+            EventSide.HOME -> true
+            EventSide.AWAY -> false
+            else -> nextSubHome.also { nextSubHome = !it }
+        }
+        val team = if (isHome) home else away
+        val pIn = pickPlayer(team, 4)
+        val pOut = pickPlayer(team, 5)
+        simulateNotification(
+            context = context,
+            scope = scope,
+            config = config.copy(homeTeam = home, awayTeam = away),
+            title = "$home $h - $a $away",
+            body = "🔄 $min' Sostituzione $pIn per $pOut ($team)",
+            sideTag = if (isHome) "CASA" else "OSPITE"
+        )
+    }
+
+    fun simulateVarCheck(
+        context: Context,
+        scope: CoroutineScope,
+        config: SimulatorConfig = SimulatorConfig(),
+        targetSide: EventSide = EventSide.HOME
+    ) {
+        val current = matchingOrActive(config)
+        val home = current?.homeTeam ?: config.homeTeam
+        val away = current?.awayTeam ?: config.awayTeam
+        val h = current?.homeScore ?: 1
+        val a = current?.awayScore ?: 1
+        val min = currentMinuteOr(current, 69)
+        val (body, tag) = when (targetSide) {
+            EventSide.HOME -> "🟣 $min' Controllo VAR ($home)" to "CASA"
+            EventSide.AWAY -> "🟣 $min' Controllo VAR ($away)" to "OSPITE"
+            EventSide.NEUTRAL -> "🟣 $min' Controllo VAR" to "NEUTRAL"
         }
         simulateNotification(
             context = context,
@@ -149,29 +235,38 @@ object MatchSimulator {
             config = config.copy(homeTeam = home, awayTeam = away),
             title = "$home $h - $a $away",
             body = body,
-            sideTag = if (isHome) "CASA" else "OSPITE"
+            sideTag = tag
         )
     }
 
-    fun simulateVarDisallowed(context: Context, scope: CoroutineScope, config: SimulatorConfig = SimulatorConfig()) {
+    fun simulateVarDisallowed(
+        context: Context,
+        scope: CoroutineScope,
+        config: SimulatorConfig = SimulatorConfig(),
+        targetSide: EventSide? = null
+    ) {
         val current = matchingOrActive(config)
         val home = current?.homeTeam ?: config.homeTeam
         val away = current?.awayTeam ?: config.awayTeam
         val h = current?.homeScore ?: 1
         val a = current?.awayScore ?: 0
-        val step = nextVarStep % 3
-        nextVarStep = (step + 1) % 3
-        val (newH, newA, body, sideTag) = when (step) {
-            0 -> {
-                val adjH = if (h > 0 && a == 0) h - 1 else if (h > 0 && current?.lastGoalSide?.name == "HOME") h - 1 else h
-                Quadruple(adjH, a, "❌ ${currentMinuteOr(current, 76)}' Gol annullato VAR ($home)", "CASA")
+        val effectiveSide = targetSide ?: when (nextVarStep.also { nextVarStep = (it + 1) % 3 }) {
+            0 -> EventSide.HOME
+            1 -> EventSide.AWAY
+            else -> EventSide.NEUTRAL
+        }
+        val min = currentMinuteOr(current, 76)
+        val (newH, newA, body, sideTag) = when (effectiveSide) {
+            EventSide.HOME -> {
+                val adjH = if (h > 0) h - 1 else h
+                Quadruple(adjH, a, "❌ $min' Gol annullato VAR ($home)", "CASA")
             }
-            1 -> {
+            EventSide.AWAY -> {
                 val adjA = if (a > 0) a - 1 else a
-                Quadruple(h, adjA, "❌ ${currentMinuteOr(current, 76)}' Gol annullato VAR ($away)", "OSPITE")
+                Quadruple(h, adjA, "❌ $min' Gol annullato VAR ($away)", "OSPITE")
             }
-            else -> {
-                Quadruple(h, a, "❌ ${currentMinuteOr(current, 76)}' Gol annullato (VAR)", "NEUTRAL")
+            EventSide.NEUTRAL -> {
+                Quadruple(h, a, "❌ $min' Gol annullato (VAR)", "NEUTRAL")
             }
         }
         simulateNotification(
@@ -180,6 +275,54 @@ object MatchSimulator {
             config = config.copy(homeTeam = home, awayTeam = away),
             title = "$home $newH - $newA $away",
             body = body,
+            sideTag = sideTag
+        )
+    }
+
+    fun simulatePenaltyAwarded(
+        context: Context,
+        scope: CoroutineScope,
+        config: SimulatorConfig = SimulatorConfig(),
+        targetSide: EventSide = EventSide.HOME
+    ) {
+        val current = matchingOrActive(config)
+        val home = current?.homeTeam ?: config.homeTeam
+        val away = current?.awayTeam ?: config.awayTeam
+        val h = current?.homeScore ?: 1
+        val a = current?.awayScore ?: 1
+        val min = currentMinuteOr(current, 72)
+        val team = if (targetSide == EventSide.AWAY) away else home
+        val sideTag = if (targetSide == EventSide.AWAY) "OSPITE" else "CASA"
+        simulateNotification(
+            context = context,
+            scope = scope,
+            config = config.copy(homeTeam = home, awayTeam = away),
+            title = "$home $h - $a $away",
+            body = "🎯 $min' Calcio di rigore per $team",
+            sideTag = sideTag
+        )
+    }
+
+    fun simulateVarPenalty(
+        context: Context,
+        scope: CoroutineScope,
+        config: SimulatorConfig = SimulatorConfig(),
+        targetSide: EventSide = EventSide.HOME
+    ) {
+        val current = matchingOrActive(config)
+        val home = current?.homeTeam ?: config.homeTeam
+        val away = current?.awayTeam ?: config.awayTeam
+        val h = current?.homeScore ?: 1
+        val a = current?.awayScore ?: 1
+        val min = currentMinuteOr(current, 73)
+        val team = if (targetSide == EventSide.AWAY) away else home
+        val sideTag = if (targetSide == EventSide.AWAY) "OSPITE" else "CASA"
+        simulateNotification(
+            context = context,
+            scope = scope,
+            config = config.copy(homeTeam = home, awayTeam = away),
+            title = "$home $h - $a $away",
+            body = "🩷 $min' Rigore confermato dal VAR ($team)",
             sideTag = sideTag
         )
     }

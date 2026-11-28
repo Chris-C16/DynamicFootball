@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -28,6 +29,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
@@ -53,9 +56,13 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -65,6 +72,8 @@ import com.livematch.island.crests.TeamAliasRegistry
 import com.livematch.island.crests.TeamCrestRepository
 import com.livematch.island.engine.MatchSimulator
 import com.livematch.island.engine.SimulatorConfig
+import com.livematch.island.model.EventSide
+import com.livematch.island.model.TeamIdentityHelper
 import kotlinx.coroutines.CoroutineScope
 
 data class ClubCatalogEntry(
@@ -269,29 +278,45 @@ fun MyTeamsSummaryCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MyTeamsBottomSheet(
     font: FontFamily,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val favorites by AppPreferences.favoriteTeams.collectAsState()
     val onlyFavs by AppPreferences.onlyFavoriteTeamsFilter.collectAsState()
 
     var searchQuery by remember { mutableStateOf("") }
 
+    fun submitCustomFavorite() {
+        val candidate = searchQuery.trim()
+        if (candidate.length >= 2) {
+            AppPreferences.addFavoriteTeam(context, candidate, activateFilter = true)
+            searchQuery = ""
+            focusManager.clearFocus()
+            keyboardController?.hide()
+        }
+    }
+
     val filteredCatalog = remember(searchQuery, favorites) {
         val q = searchQuery.trim().lowercase()
         val combinedNames = LinkedHashMap<String, ClubCatalogEntry>()
-        ClubCatalog.teams.forEach { entry ->
-            combinedNames[TeamAliasRegistry.canonicalMatchSlug(entry.name)] = entry
-        }
         favorites.forEach { fav ->
             val slug = TeamAliasRegistry.canonicalMatchSlug(fav)
+            val knownLeague = ClubCatalog.teams.firstOrNull {
+                TeamAliasRegistry.canonicalMatchSlug(it.name) == slug
+            }?.league ?: "Personalizzata"
+            combinedNames[slug] = ClubCatalogEntry(fav, knownLeague, 0)
+        }
+        ClubCatalog.teams.forEach { entry ->
+            val slug = TeamAliasRegistry.canonicalMatchSlug(entry.name)
             if (!combinedNames.containsKey(slug)) {
-                combinedNames[slug] = ClubCatalogEntry(fav, "Personalizzata", 0)
+                combinedNames[slug] = entry
             }
         }
         combinedNames.values.filter { entry ->
@@ -373,12 +398,17 @@ fun MyTeamsBottomSheet(
                     .clip(RoundedCornerShape(16.dp))
                     .background(Color.White.copy(alpha = 0.08f))
                     .border(0.9.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(16.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
-                Box(modifier = Modifier.weight(1f)) {
+                Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 36.dp)
+                ) {
                     if (searchQuery.isEmpty()) {
                         Text(
-                            text = "Cerca o aggiungi squadra (es. Bologna, Como...)",
+                            text = "Cerca o aggiungi squadra (es. Frosinone...)",
                             fontFamily = font,
                             fontSize = 13.sp,
                             color = Color(0xFF94A3B8)
@@ -388,6 +418,8 @@ fun MyTeamsBottomSheet(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submitCustomFavorite() }),
                         textStyle = TextStyle(
                             fontFamily = font,
                             fontSize = 13.5.sp,
@@ -400,23 +432,49 @@ fun MyTeamsBottomSheet(
                 if (searchQuery.trim().length >= 2) {
                     Spacer(Modifier.width(8.dp))
                     Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
+                            .defaultMinSize(minHeight = 34.dp)
                             .clip(RoundedCornerShape(50))
-                            .background(Color(0xFF22C55E).copy(alpha = 0.28f))
-                            .border(0.8.dp, Color(0xFF4ADE80), RoundedCornerShape(50))
-                            .clickable {
-                                AppPreferences.addFavoriteTeam(context, searchQuery.trim())
-                                searchQuery = ""
-                            }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .background(Color(0xFF22C55E).copy(alpha = 0.30f))
+                            .border(1.dp, Color(0xFF4ADE80), RoundedCornerShape(50))
+                            .clickable(role = Role.Button) { submitCustomFavorite() }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Text(
                             text = "+ Aggiungi",
                             fontFamily = font,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             color = Color(0xFF86EFAC)
                         )
+                    }
+                }
+            }
+
+            if (favorites.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    favorites.forEach { fav ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0xFFF59E0B).copy(alpha = 0.24f))
+                                .border(0.8.dp, Color(0xFFFBBF24).copy(alpha = 0.70f), RoundedCornerShape(50))
+                                .clickable { AppPreferences.toggleFavoriteTeam(context, fav) }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "★ $fav ✕",
+                                fontFamily = font,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.5.sp,
+                                color = Color(0xFFFDE68A)
+                            )
+                        }
                     }
                 }
             }
@@ -479,7 +537,7 @@ private fun TeamCatalogRow(
 ) {
     val context = LocalContext.current
     val crestBitmap by produceState<Bitmap?>(
-        initialValue = TeamCrestRepository.getOrGenerateFallbackInstant(entry.name).bitmap,
+        initialValue = TeamCrestRepository.getBestAvailableCrestInstant(context, entry.name).bitmap,
         key1 = entry.name
     ) {
         value = TeamCrestRepository.getOrFetchCrest(context, entry.name).bitmap
@@ -543,10 +601,13 @@ fun LiveSimulatorPanelCard(
     var simAwayIdx by remember { mutableStateOf(3) } // Milan
     var simCompIdx by remember { mutableStateOf(0) } // Serie A
     var simCustomRound by remember { mutableStateOf(ClubCatalog.competitions[0].second) }
+    var selectedEventSide by remember { mutableStateOf(EventSide.HOME) }
 
     val homeEntry = ClubCatalog.teams[simHomeIdx % ClubCatalog.teams.size]
     val awayEntry = ClubCatalog.teams[simAwayIdx % ClubCatalog.teams.size]
     val compEntry = ClubCatalog.competitions[simCompIdx % ClubCatalog.competitions.size]
+    val simHomeCode = TeamIdentityHelper.generateTeamCode(homeEntry.name)
+    val simAwayCode = TeamIdentityHelper.generateTeamCode(awayEntry.name)
 
     val simConfig = remember(homeEntry, awayEntry, compEntry, simCustomRound) {
         SimulatorConfig(
@@ -648,7 +709,38 @@ fun LiveSimulatorPanelCard(
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
+
+        // Selettore compatto squadra target per eventi specchiati (Casa vs Ospite)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "Evento per:",
+                fontFamily = font,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 11.5.sp,
+                color = Color(0xFFCBD5E1)
+            )
+            FilterModePill(
+                label = "Casa ($simHomeCode)",
+                selected = selectedEventSide == EventSide.HOME,
+                font = font,
+                modifier = Modifier.weight(1f),
+                onClick = { selectedEventSide = EventSide.HOME }
+            )
+            FilterModePill(
+                label = "Ospite ($simAwayCode)",
+                selected = selectedEventSide == EventSide.AWAY,
+                font = font,
+                modifier = Modifier.weight(1f),
+                onClick = { selectedEventSide = EventSide.AWAY }
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
 
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -665,16 +757,25 @@ fun LiveSimulatorPanelCard(
                 MatchSimulator.simulateGoalAway(context, scope, simConfig)
             }
             SimActionChip("🟨 Giallo", Color(0xFFEAB308), font) {
-                MatchSimulator.simulateYellowCard(context, scope, simConfig)
+                MatchSimulator.simulateYellowCard(context, scope, simConfig, selectedEventSide)
             }
             SimActionChip("🟥 Rosso", Color(0xFFEF4444), font) {
-                MatchSimulator.simulateRedCard(context, scope, simConfig)
+                MatchSimulator.simulateRedCard(context, scope, simConfig, selectedEventSide)
             }
             SimActionChip("🔄 Cambio", Color(0xFF38BDF8), font) {
-                MatchSimulator.simulateSubstitution(context, scope, simConfig)
+                MatchSimulator.simulateSubstitution(context, scope, simConfig, selectedEventSide)
             }
-            SimActionChip("📺 VAR Annullato", Color(0xFFF59E0B), font) {
-                MatchSimulator.simulateVarDisallowed(context, scope, simConfig)
+            SimActionChip("🟣 Controllo VAR", Color(0xFFA855F7), font) {
+                MatchSimulator.simulateVarCheck(context, scope, simConfig, selectedEventSide)
+            }
+            SimActionChip("📺 VAR Annullato", Color(0xFFF97316), font) {
+                MatchSimulator.simulateVarDisallowed(context, scope, simConfig, selectedEventSide)
+            }
+            SimActionChip("🎯 Rigore", Color(0xFFF59E0B), font) {
+                MatchSimulator.simulatePenaltyAwarded(context, scope, simConfig, selectedEventSide)
+            }
+            SimActionChip("🩷 Rigore VAR", Color(0xFFEC4899), font) {
+                MatchSimulator.simulateVarPenalty(context, scope, simConfig, selectedEventSide)
             }
             SimActionChip("+5 min", Color(0xFF8B5CF6), font) {
                 MatchSimulator.simulateAdvanceMinutes(context, scope, 5, simConfig)

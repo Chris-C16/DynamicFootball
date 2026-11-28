@@ -369,16 +369,16 @@ fun SettingsDiagnosticsSheet(
             Spacer(Modifier.height(20.dp))
             SectionTitle("APP SORGENTE (DIRETTA / FLASHSCORE)", font)
             Spacer(Modifier.height(6.dp))
-            Text(
-                text = if (sourceFilter.isBlank()) {
-                    "Modalità Auto: intercetta qualsiasi app con diretta, flashscore o livesport."
-                } else {
-                    "Filtro manuale attivo: $sourceFilter"
-                },
-                fontFamily = font,
-                fontSize = 12.sp,
-                color = Color(0xFF94A3B8)
-            )
+                Text(
+                    text = if (sourceFilter.isBlank()) {
+                        "Modalità Auto: intercetta Diretta / Flashscore / LiveSport (elenco filtrato solo su app live score)."
+                    } else {
+                        "Filtro manuale attivo: $sourceFilter"
+                    },
+                    fontFamily = font,
+                    fontSize = 12.sp,
+                    color = Color(0xFF94A3B8)
+                )
             Spacer(Modifier.height(8.dp))
 
             Row(

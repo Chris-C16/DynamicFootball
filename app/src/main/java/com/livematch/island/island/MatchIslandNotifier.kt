@@ -200,6 +200,29 @@ class MatchIslandNotifier(context: Context) {
             .build()
     }
 
+    fun notifyInstantResetSync(
+        match: LiveMatch?,
+        totalMatchCount: Int,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (match == null) {
+            cancelIslandNotification()
+            return
+        }
+        val homeInstant = TeamCrestRepository.getBestAvailableCrestInstant(appContext, match.homeTeam).bitmap
+        val awayInstant = TeamCrestRepository.getBestAvailableCrestInstant(appContext, match.awayTeam).bitmap
+        val (notification, dedupKey) = buildNotificationPairWithCrests(
+            match = match,
+            homeCrestBitmap = homeInstant,
+            awayCrestBitmap = awayInstant,
+            totalMatchCount = totalMatchCount,
+            enableFloat = false,
+            nowMs = nowMs
+        )
+        lastStateKey = dedupKey
+        notificationManager?.notify(NOTIFICATION_ID, notification)
+    }
+
     suspend fun notifyIfChanged(
         match: LiveMatch,
         totalMatchCount: Int,
@@ -280,13 +303,19 @@ class MatchIslandNotifier(context: Context) {
         val eventType = latestEvent?.type ?: MatchEventType.SCORE_UPDATE
         val liveDotFrames = IslandEventIcons.getLiveDotFrames()
         val compHeader = match.competitionHeaderText()
+        val highlights = IslandMatchHighlightsFormatter.formatTeamHighlights(match)
 
         val rv = RemoteViews(appContext.packageName, R.layout.island_match_expanded).apply {
+            setViewVisibility(
+                R.id.btn_switch_match,
+                if (totalMatchCount >= 2) View.VISIBLE else View.GONE
+            )
+
             if (compHeader.isNotBlank()) {
                 setViewVisibility(R.id.ll_competition_header, View.VISIBLE)
-                setImageViewBitmap(
+                setImageViewResource(
                     R.id.iv_competition_icon,
-                    IslandEventIcons.getCompetitionIcon(match.competitionAccentHex)
+                    CompetitionIconResolver.resolveDrawableRes(match.competitionName)
                 )
                 setTextViewText(R.id.tv_competition_header, compHeader)
                 val compTextColor = runCatching { Color.parseColor(match.competitionAccentHex) }
@@ -356,13 +385,18 @@ class MatchIslandNotifier(context: Context) {
 
             setProgressBar(R.id.pb_match_progress, clock.maxProgress, clock.progress, false)
 
-            setImageViewResource(R.id.iv_event_icon, resolveEventIconResId(eventType))
-            setTextViewText(R.id.tv_last_event, match.latestEventSummary())
+            if (highlights.hasAnyHighlights) {
+                setViewVisibility(R.id.ll_team_highlights, View.VISIBLE)
+                setViewVisibility(R.id.ll_neutral_event, View.GONE)
+                setTextViewText(R.id.tv_home_highlights, highlights.homeText)
+                setTextViewText(R.id.tv_away_highlights, highlights.awayText)
+            } else {
+                setViewVisibility(R.id.ll_team_highlights, View.GONE)
+                setViewVisibility(R.id.ll_neutral_event, View.VISIBLE)
+                setImageViewResource(R.id.iv_event_icon, resolveEventIconResId(eventType))
+                setTextViewText(R.id.tv_last_event, match.latestEventSummary())
+            }
 
-            setViewVisibility(
-                R.id.btn_switch_match,
-                if (totalMatchCount >= 2) View.VISIBLE else View.GONE
-            )
             setOnClickPendingIntent(R.id.island_root, openAppPending)
             setOnClickPendingIntent(R.id.btn_switch_match, switchPending)
             setOnClickPendingIntent(R.id.btn_close_island, closePending)
@@ -410,10 +444,13 @@ class MatchIslandNotifier(context: Context) {
     private fun resolveEventIconResId(eventType: MatchEventType): Int {
         return when (eventType) {
             MatchEventType.GOAL -> R.drawable.ic_event_goal
+            MatchEventType.VAR_CHECK -> R.drawable.ic_event_var_check
+            MatchEventType.VAR_DISALLOWED -> R.drawable.ic_event_var
+            MatchEventType.PENALTY_AWARDED -> R.drawable.ic_event_penalty
+            MatchEventType.VAR_PENALTY -> R.drawable.ic_event_var_penalty
             MatchEventType.YELLOW_CARD -> R.drawable.ic_event_yellow_card
             MatchEventType.RED_CARD, MatchEventType.DOUBLE_YELLOW -> R.drawable.ic_event_red_card
             MatchEventType.SUBSTITUTION -> R.drawable.ic_event_substitution
-            MatchEventType.VAR_DISALLOWED -> R.drawable.ic_event_var
             MatchEventType.ADDED_TIME, MatchEventType.EXTRA_TIME, MatchEventType.PENALTIES -> R.drawable.ic_event_added_time
             MatchEventType.FULLTIME -> R.drawable.ic_event_fulltime
             MatchEventType.KICKOFF, MatchEventType.SECOND_HALF, MatchEventType.HALFTIME -> R.drawable.ic_event_kickoff

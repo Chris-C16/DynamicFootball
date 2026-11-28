@@ -155,15 +155,33 @@ object AppPreferences {
         saveFavoritesLocked(current)
     }
 
-    fun addFavoriteTeam(context: Context, teamName: String) {
+    fun addFavoriteTeam(context: Context, teamName: String, activateFilter: Boolean = true) {
         init(context)
-        val clean = teamName.trim()
-        if (clean.isBlank()) return
-        val targetSlug = TeamAliasRegistry.canonicalMatchSlug(clean)
+        val normalized = normalizeFavoriteDisplayName(teamName)
+        if (normalized.length < 2) return
+        val targetSlug = TeamAliasRegistry.canonicalMatchSlug(normalized)
         val current = favoriteTeams.value.toMutableList()
         if (current.none { TeamAliasRegistry.canonicalMatchSlug(it) == targetSlug }) {
-            current.add(clean)
-            saveFavoritesLocked(current)
+            current.add(normalized)
+            saveFavoritesLocked(current.toList())
+        }
+        if (activateFilter && !onlyFavoriteTeamsFilter.value) {
+            setOnlyFavoriteTeamsFilter(context, true)
+        }
+    }
+
+    internal fun normalizeFavoriteDisplayName(raw: String): String {
+        val cleaned = raw.replace(Regex("""[★⭐!?,.;:]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        if (cleaned.isBlank()) return ""
+        return cleaned.split(" ").joinToString(" ") { word ->
+            val upper = word.uppercase(java.util.Locale.ROOT)
+            when (upper) {
+                "FC", "AC", "AS", "SS", "SSC", "US", "UC", "ACF", "PSG", "RB", "SV" -> upper
+                else -> word.lowercase(java.util.Locale.ROOT)
+                    .replaceFirstChar { ch -> ch.titlecase(java.util.Locale.ROOT) }
+            }
         }
     }
 
@@ -184,18 +202,20 @@ object AppPreferences {
     fun setOnlyFavoriteTeamsFilter(context: Context, enabled: Boolean) {
         init(context)
         onlyFavoriteTeamsFilter.value = enabled
-        prefs?.edit()?.putBoolean(KEY_ONLY_FAVORITES_FILTER, enabled)?.apply()
+        prefs?.edit()?.putBoolean(KEY_ONLY_FAVORITES_FILTER, enabled)?.commit()
     }
 
     private fun saveFavoritesLocked(list: List<String>) {
-        favoriteTeams.value = list
-        if (list.isEmpty()) {
+        val immutable = list.toList()
+        favoriteTeams.value = immutable
+        val editor = prefs?.edit()
+        if (immutable.isEmpty()) {
             onlyFavoriteTeamsFilter.value = false
-            prefs?.edit()?.putBoolean(KEY_ONLY_FAVORITES_FILTER, false)?.apply()
+            editor?.putBoolean(KEY_ONLY_FAVORITES_FILTER, false)
         }
         val arr = JSONArray()
-        list.forEach { arr.put(it) }
-        prefs?.edit()?.putString(KEY_FAVORITE_TEAMS_JSON, arr.toString())?.apply()
+        immutable.forEach { arr.put(it) }
+        editor?.putString(KEY_FAVORITE_TEAMS_JSON, arr.toString())?.commit()
     }
 
     private fun decodeTeamsList(raw: String): List<String> {

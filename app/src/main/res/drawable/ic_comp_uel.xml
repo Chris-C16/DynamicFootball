@@ -1,0 +1,19 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Coppa UEL / UECL -->
+    <path
+        android:fillColor="#FFF97316"
+        android:pathData="M7.5,4 H16.5 L15.2,13.5 L12.9,15.3 V18.2 L15.8,19.6 V21 H8.2 V19.6 L11.1,18.2 V15.3 L8.8,13.5 Z" />
+    <path
+        android:fillColor="#FFFFEDD5"
+        android:pathData="M9.5,6 H14.5 L13.7,12.2 H10.3 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M6.8,6.5 L4.8,9 L6.8,11.5 M17.2,6.5 L19.2,9 L17.2,11.5"
+        android:strokeColor="#FFFDBA74"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.5" />
+</vector>

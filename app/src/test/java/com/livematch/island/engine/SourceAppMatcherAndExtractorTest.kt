@@ -45,4 +45,19 @@ class SourceAppMatcherAndExtractorTest {
             )
         )
     }
+
+    @Test
+    fun `filters candidate apps strictly to live score sports apps`() {
+        assertTrue(SourceAppMatcher.isLiveScoreAppCandidate("eu.livesport.Diretta_com", "Diretta"))
+        assertTrue(SourceAppMatcher.isLiveScoreAppCandidate("com.sofascore.results", "Sofascore"))
+        assertTrue(SourceAppMatcher.isLiveScoreAppCandidate("com.mobilefootie.wc2010", "FotMob"))
+        assertTrue(SourceAppMatcher.isLiveScoreAppCandidate("de.motain.iliga", "OneFootball"))
+        assertTrue(SourceAppMatcher.isLiveScoreAppCandidate("com.scores365", "365Scores"))
+        assertTrue(SourceAppMatcher.isLiveScoreAppCandidate("com.besoccer.app", "BeSoccer"))
+        assertTrue(SourceAppMatcher.isLiveScoreAppCandidate("com.aiscore.android", "AiScore"))
+
+        assertFalse(SourceAppMatcher.isLiveScoreAppCandidate("com.casual.twoplayergames", "2 Player Games"))
+        assertFalse(SourceAppMatcher.isLiveScoreAppCandidate("it.acquea.app", "Acquea"))
+        assertFalse(SourceAppMatcher.isLiveScoreAppCandidate("com.whatsapp", "WhatsApp"))
+    }
 }

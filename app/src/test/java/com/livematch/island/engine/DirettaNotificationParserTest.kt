@@ -518,4 +518,69 @@ class DirettaNotificationParserTest {
             assertTrue("Expected empty updates for '$title | $body'", res.isEmpty())
         }
     }
+
+    @Test
+    fun `parses VAR_CHECK, PENALTY_AWARDED and VAR_PENALTY in IT and EN without collisions`() {
+        val existing = existingMatch(homeScore = 1, awayScore = 1)
+
+        // VAR_CHECK IT + EN
+        val varCheckHome = DirettaNotificationParser.parseNotification(
+            title = "Inter 1 - 1 Milan",
+            text = "69' Controllo VAR (Inter)",
+            existingMatches = listOf(existing)
+        ).first()
+        assertEquals(MatchEventType.VAR_CHECK, varCheckHome.eventType)
+        assertEquals(EventSide.HOME, varCheckHome.eventSide)
+
+        val varCheckEn = DirettaNotificationParser.parseNotification(
+            title = "Inter 1 - 1 Milan",
+            text = "69' On-field review",
+            existingMatches = listOf(existing)
+        ).first()
+        assertEquals(MatchEventType.VAR_CHECK, varCheckEn.eventType)
+        assertEquals(EventSide.NEUTRAL, varCheckEn.eventSide)
+
+        // PENALTY_AWARDED IT + EN (not shootout, not scored goal)
+        val penAway = DirettaNotificationParser.parseNotification(
+            title = "Inter 1 - 1 Milan",
+            text = "72' Calcio di rigore per Milan",
+            existingMatches = listOf(existing)
+        ).first()
+        assertEquals(MatchEventType.PENALTY_AWARDED, penAway.eventType)
+        assertEquals(EventSide.AWAY, penAway.eventSide)
+
+        val penEn = DirettaNotificationParser.parseNotification(
+            title = "Inter 1 - 1 Milan",
+            text = "72' Penalty awarded Inter",
+            existingMatches = listOf(existing)
+        ).first()
+        assertEquals(MatchEventType.PENALTY_AWARDED, penEn.eventType)
+        assertEquals(EventSide.HOME, penEn.eventSide)
+
+        // VAR_PENALTY IT + EN
+        val varPenHome = DirettaNotificationParser.parseNotification(
+            title = "Inter 1 - 1 Milan",
+            text = "73' Rigore confermato dal VAR (Inter)",
+            existingMatches = listOf(existing)
+        ).first()
+        assertEquals(MatchEventType.VAR_PENALTY, varPenHome.eventType)
+        assertEquals(EventSide.HOME, varPenHome.eventSide)
+
+        val varPenEn = DirettaNotificationParser.parseNotification(
+            title = "Inter 1 - 1 Milan",
+            text = "73' VAR penalty (Milan)",
+            existingMatches = listOf(existing)
+        ).first()
+        assertEquals(MatchEventType.VAR_PENALTY, varPenEn.eventType)
+        assertEquals(EventSide.AWAY, varPenEn.eventSide)
+
+        // Scored penalty stays GOAL
+        val scoredPen = DirettaNotificationParser.parseNotification(
+            title = "GOL! Inter 2 - 1 Milan",
+            text = "74' Calhanoglu (Rig.)",
+            existingMatches = listOf(existing)
+        ).first()
+        assertEquals(MatchEventType.GOAL, scoredPen.eventType)
+        assertEquals(EventSide.HOME, scoredPen.eventSide)
+    }
 }
