@@ -22,7 +22,7 @@ class SourceAppMatcherAndExtractorTest {
     }
 
     @Test
-    fun `ignores group summary and own package notifications`() {
+    fun `ignores group summary only when EXTRA_TEXT_LINES is empty and respects 15s line deduplication`() {
         assertTrue(
             NotificationTextExtractor.shouldIgnoreNotification(
                 notificationFlags = Notification.FLAG_GROUP_SUMMARY,
@@ -30,11 +30,20 @@ class SourceAppMatcherAndExtractorTest {
                 ownPackageName = "com.livematch.island"
             )
         )
+        assertFalse(
+            NotificationTextExtractor.shouldIgnoreNotification(
+                notificationFlags = Notification.FLAG_GROUP_SUMMARY,
+                packageName = "eu.livesport.Diretta_com",
+                ownPackageName = "com.livematch.island",
+                hasTextLines = true
+            )
+        )
         assertTrue(
             NotificationTextExtractor.shouldIgnoreNotification(
                 notificationFlags = 0,
                 packageName = "com.livematch.island",
-                ownPackageName = "com.livematch.island"
+                ownPackageName = "com.livematch.island",
+                hasTextLines = true
             )
         )
         assertFalse(
@@ -44,6 +53,12 @@ class SourceAppMatcherAndExtractorTest {
                 ownPackageName = "com.livematch.island"
             )
         )
+
+        val dedup = RecentLineDeduplicator(windowMs = 15_000L)
+        assertTrue(dedup.shouldProcessAndMark("Torino - Lazio ⚽ Gol! [1] - 2", nowMs = 10_000L))
+        assertFalse(dedup.shouldProcessAndMark("Torino - Lazio   Gol [1] - 2", nowMs = 24_999L))
+        assertTrue(dedup.shouldProcessAndMark("Torino - Lazio 48' Zapata", nowMs = 18_000L))
+        assertTrue(dedup.shouldProcessAndMark("Torino - Lazio ⚽ Gol! [1] - 2", nowMs = 25_001L))
     }
 
     @Test

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,7 +34,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -45,6 +45,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -53,6 +54,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -62,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.livematch.island.AppPreferences
 import com.livematch.island.PillDisplayMode
+import com.livematch.island.crests.CompetitionLogoRepository
 import com.livematch.island.crests.EspnLiveMatchCandidate
 import com.livematch.island.crests.LeagueStandingsRepository
 import com.livematch.island.crests.TeamCrestRepository
@@ -76,6 +79,7 @@ import com.livematch.island.model.EventSide
 import com.livematch.island.model.LiveMatch
 import com.livematch.island.model.MatchEvent
 import com.livematch.island.model.MatchEventType
+import com.livematch.island.model.MatchPeriod
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -116,11 +120,11 @@ fun HomeScreen(
         isLoadingLiveEspn = true
         liveEspnError = null
         scope.launch {
-            val found = runCatching { LeagueStandingsRepository.fetchLiveScoreboardMatches() }
+            val found = runCatching { LeagueStandingsRepository.fetchLiveScoreboardMatches(context) }
             found.onSuccess { list ->
                 liveEspnCandidates = list
                 if (list.isEmpty()) {
-                    liveEspnError = "Nessuna partita attualmente in corso nei campionati principali."
+                    liveEspnError = "Nessuna partita attualmente in corso."
                 }
             }.onFailure {
                 liveEspnError = "Errore di rete durante il recupero delle partite live."
@@ -146,6 +150,15 @@ fun HomeScreen(
                 val aDef = async {
                     TeamCrestRepository.getOrFetchCrest(context, candidate.awayTeam, candidate.awayLogoUrl)
                 }
+                val cDef = async {
+                    CompetitionLogoRepository.getOrFetchLogo(
+                        context = context,
+                        leagueSlug = candidate.leagueCode,
+                        competitionName = candidate.competitionName,
+                        preferredLogoUrl = candidate.competitionLogoUrl
+                    )
+                }
+                cDef.await()
                 hDef.await() to aDef.await()
             }
             MatchStateRepository.updateTeamCrestColors(
@@ -170,21 +183,67 @@ fun HomeScreen(
         }
     }
 
+    val activeMatchKey = activeMatch?.id ?: "empty"
     val homeTeamName = activeMatch?.homeTeam ?: "Inter"
     val awayTeamName = activeMatch?.awayTeam ?: "Milan"
+    val homeCrestKey = "$activeMatchKey|$homeTeamName"
+    val awayCrestKey = "$activeMatchKey|$awayTeamName"
 
-    val homeCrestBitmap by produceState<Bitmap?>(
-        initialValue = TeamCrestRepository.getBestAvailableCrestInstant(context, homeTeamName).bitmap,
-        key1 = homeTeamName
-    ) {
-        value = TeamCrestRepository.getOrFetchCrest(context, homeTeamName).bitmap
+    val instantHomeBitmap = remember(homeCrestKey) {
+        TeamCrestRepository.getBestAvailableCrestInstant(context, homeTeamName).bitmap
     }
-    val awayCrestBitmap by produceState<Bitmap?>(
-        initialValue = TeamCrestRepository.getBestAvailableCrestInstant(context, awayTeamName).bitmap,
-        key1 = awayTeamName
-    ) {
-        value = TeamCrestRepository.getOrFetchCrest(context, awayTeamName).bitmap
+    var fetchedHomePair by remember(homeCrestKey) {
+        mutableStateOf<Pair<String, Bitmap>?>(null)
     }
+    LaunchedEffect(homeCrestKey) {
+        val fetched = TeamCrestRepository.getOrFetchCrest(context, homeTeamName).bitmap
+        fetchedHomePair = homeCrestKey to fetched
+    }
+    val homeCrestBitmap = fetchedHomePair
+        ?.takeIf { it.first == homeCrestKey }
+        ?.second
+        ?: instantHomeBitmap
+
+    val instantAwayBitmap = remember(awayCrestKey) {
+        TeamCrestRepository.getBestAvailableCrestInstant(context, awayTeamName).bitmap
+    }
+    var fetchedAwayPair by remember(awayCrestKey) {
+        mutableStateOf<Pair<String, Bitmap>?>(null)
+    }
+    LaunchedEffect(awayCrestKey) {
+        val fetched = TeamCrestRepository.getOrFetchCrest(context, awayTeamName).bitmap
+        fetchedAwayPair = awayCrestKey to fetched
+    }
+    val awayCrestBitmap = fetchedAwayPair
+        ?.takeIf { it.first == awayCrestKey }
+        ?.second
+        ?: instantAwayBitmap
+
+    val compSlugKey = activeMatch?.scoreboardLeagueSlug.orEmpty()
+    val compNameKey = activeMatch?.competitionName.orEmpty()
+    val compUrlKey = activeMatch?.competitionLogoUrl
+    val compLogoCacheKey = "$activeMatchKey|$compSlugKey|$compNameKey"
+    val instantCompLogo = remember(compLogoCacheKey) {
+        CompetitionLogoRepository.getBestAvailableLogoInstant(context, compSlugKey.ifBlank { null }, compNameKey)
+    }
+    var fetchedCompLogoPair by remember(compLogoCacheKey) {
+        mutableStateOf<Pair<String, Bitmap?>?>(null)
+    }
+    LaunchedEffect(compLogoCacheKey, compUrlKey) {
+        if (compNameKey.isNotBlank() || compSlugKey.isNotBlank()) {
+            val fetched = CompetitionLogoRepository.getOrFetchLogo(
+                context = context,
+                leagueSlug = compSlugKey.ifBlank { null },
+                competitionName = compNameKey,
+                preferredLogoUrl = compUrlKey
+            )
+            fetchedCompLogoPair = compLogoCacheKey to fetched
+        }
+    }
+    val competitionLogoBitmap = fetchedCompLogoPair
+        ?.takeIf { it.first == compLogoCacheKey }
+        ?.second
+        ?: instantCompLogo
 
     var rootTopLeft by remember { mutableStateOf(Offset.Zero) }
     var topBarBounds by remember { mutableStateOf(Rect.Zero) }
@@ -370,12 +429,11 @@ fun HomeScreen(
                 match = activeMatch,
                 homeCrest = homeCrestBitmap,
                 awayCrest = awayCrestBitmap,
+                competitionLogo = competitionLogoBitmap,
                 nowMs = nowMs,
                 shaderFailed = shaderFailed,
                 font = font,
                 onBounds = { heroCardBounds = it },
-                onSearchLiveNow = { triggerOnDemandLiveSearch() },
-                isSearchingLive = isLoadingLiveEspn,
                 onCloseMatch = { matchId ->
                     MatchStateRepository.removeMatch(matchId)
                     MatchIslandForegroundService.syncNow(context, forceFloat = false)
@@ -563,12 +621,11 @@ private fun ActiveMatchHeroCard(
     match: LiveMatch?,
     homeCrest: Bitmap?,
     awayCrest: Bitmap?,
+    competitionLogo: Bitmap?,
     nowMs: Long,
     shaderFailed: Boolean,
     font: FontFamily,
     onBounds: (Rect) -> Unit,
-    onSearchLiveNow: () -> Unit,
-    isSearchingLive: Boolean,
     onCloseMatch: (String) -> Unit
 ) {
     Column(
@@ -589,29 +646,12 @@ private fun ActiveMatchHeroCard(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Ricevi una notifica da Diretta / Flashscore, cerca una partita già iniziata qui sotto oppure usa il Simulatore.",
+                text = "Ricevi una notifica da Diretta / Flashscore, aggancia una partita live qui sotto oppure usa il Simulatore.",
                 fontFamily = font,
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
                 color = Color(0xFFCBD5E1)
             )
-            Spacer(Modifier.height(10.dp))
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(Color(0xFF2563EB).copy(alpha = 0.34f))
-                    .border(1.dp, Color(0xFF60A5FA), RoundedCornerShape(50))
-                    .clickable(enabled = !isSearchingLive, onClick = onSearchLiveNow)
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
-            ) {
-                Text(
-                    text = if (isSearchingLive) "Ricerca partite live in corso..." else "🔍 Cerca partite già iniziate",
-                    fontFamily = font,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.5.sp,
-                    color = Color.White
-                )
-            }
             return@Column
         }
 
@@ -634,11 +674,24 @@ private fun ActiveMatchHeroCard(
                     .border(0.8.dp, compAccent.copy(alpha = 0.55f), RoundedCornerShape(50))
                     .padding(horizontal = 11.dp, vertical = 4.dp)
             ) {
-                Image(
-                    painter = painterResource(id = CompetitionIconResolver.resolveDrawableRes(match.competitionName)),
-                    contentDescription = null,
-                    modifier = Modifier.size(15.dp)
-                )
+                val compImgBitmap = remember(competitionLogo) {
+                    competitionLogo?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }?.asImageBitmap()
+                }
+                if (compImgBitmap != null) {
+                    Image(
+                        bitmap = compImgBitmap,
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        filterQuality = FilterQuality.High,
+                        modifier = Modifier.size(16.dp)
+                    )
+                } else {
+                    Image(
+                        painter = painterResource(id = CompetitionIconResolver.resolveDrawableRes(match.competitionName)),
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = compHeader,
@@ -716,13 +769,23 @@ private fun ActiveMatchHeroCard(
                     color = if (heroAlert != null) heroAlertColor else Color.White
                 )
                 Spacer(Modifier.height(4.dp))
-                val badgeBg = if (heroAlert != null) heroAlertColor.copy(alpha = 0.28f) else Color(0xFF22C55E).copy(alpha = 0.18f)
-                val badgeBorder = if (heroAlert != null) heroAlertColor else Color(0xFF4ADE80)
-                val badgeText = if (heroAlert != null) {
-                    val prefix = if (heroAlert.type == MatchEventType.GOAL) "⚽ " else ""
-                    "$prefix${heroAlert.label} • ${clock.label}"
-                } else {
-                    clock.label
+                val badgeBg = when {
+                    heroAlert != null -> heroAlertColor.copy(alpha = 0.28f)
+                    match.period == MatchPeriod.HALF_TIME -> Color(0xFF6366F1).copy(alpha = 0.24f)
+                    else -> Color(0xFF22C55E).copy(alpha = 0.18f)
+                }
+                val badgeBorder = when {
+                    heroAlert != null -> heroAlertColor
+                    match.period == MatchPeriod.HALF_TIME -> Color(0xFF818CF8)
+                    else -> Color(0xFF4ADE80)
+                }
+                val badgeText = when {
+                    heroAlert != null -> {
+                        val prefix = if (heroAlert.type == MatchEventType.GOAL) "⚽ " else ""
+                        "$prefix${heroAlert.label} • ${clock.label}"
+                    }
+                    match.period == MatchPeriod.HALF_TIME -> "⏸ ${clock.label}"
+                    else -> clock.label
                 }
                 Box(
                     modifier = Modifier
@@ -949,6 +1012,24 @@ private fun LiveEspnFinderCard(
     onSelectCandidate: (EspnLiveMatchCandidate) -> Unit,
     onClearResults: () -> Unit
 ) {
+    val context = LocalContext.current
+    var searchQuery by remember(candidates == null) { mutableStateOf("") }
+
+    val filteredCandidates = remember(candidates, searchQuery) {
+        val list = candidates.orEmpty()
+        val q = searchQuery.trim().lowercase()
+        if (q.isBlank()) {
+            list
+        } else {
+            list.filter { c ->
+                c.homeTeam.lowercase().contains(q) ||
+                    c.awayTeam.lowercase().contains(q) ||
+                    c.competitionName.lowercase().contains(q) ||
+                    c.matchdayOrRound.lowercase().contains(q)
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -971,7 +1052,7 @@ private fun LiveEspnFinderCard(
                     color = Color(0xFF94A3B8)
                 )
                 Text(
-                    text = "Aggancia gare già iniziate senza consumare batteria",
+                    text = "Campionati, coppe e supercoppe globali",
                     fontFamily = font,
                     fontSize = 11.5.sp,
                     color = Color(0xFFCBD5E1)
@@ -1008,13 +1089,72 @@ private fun LiveEspnFinderCard(
 
         if (!candidates.isNullOrEmpty()) {
             Spacer(Modifier.height(10.dp))
+            // Barra ricerca rapida squadra / torneo
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .border(0.8.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = "🔍",
+                    fontSize = 12.sp,
+                    color = Color(0xFF94A3B8)
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Filtra squadra o torneo...",
+                            fontFamily = font,
+                            fontSize = 12.5.sp,
+                            color = Color(0xFF64748B)
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        cursorBrush = SolidColor(Color(0xFF60A5FA)),
+                        textStyle = TextStyle(
+                            fontFamily = font,
+                            fontSize = 12.5.sp,
+                            color = Color.White,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (searchQuery.isNotEmpty()) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "✕",
+                        fontFamily = font,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        color = Color(0xFF94A3B8),
+                        modifier = Modifier
+                            .clickable { searchQuery = "" }
+                            .padding(horizontal = 4.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${candidates.size} partite live trovate — tocca per agganciare:",
+                    text = if (searchQuery.isBlank()) {
+                        "${candidates.size} partite live trovate — tocca per agganciare:"
+                    } else {
+                        "${filteredCandidates.size} su ${candidates.size} partite:"
+                    },
                     fontFamily = font,
                     fontSize = 11.sp,
                     color = Color(0xFF94A3B8)
@@ -1025,78 +1165,112 @@ private fun LiveEspnFinderCard(
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 11.sp,
                     color = Color(0xFF93C5FD),
-                    modifier = Modifier.clickable(onClick = onClearResults)
+                    modifier = Modifier.clickable(onClick = {
+                        searchQuery = ""
+                        onClearResults()
+                    })
                 )
             }
             Spacer(Modifier.height(8.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                candidates.forEach { c ->
-                    val scorersSummary = c.events.joinToString(" • ") { ev ->
-                        val icon = if (ev.isRedCard) "🟥" else "⚽"
-                        "$icon ${ev.minuteDisplay} ${ev.description}"
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color.White.copy(alpha = 0.06f))
-                            .border(0.8.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(16.dp))
-                            .clickable { onSelectCandidate(c) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        Image(
-                            painter = painterResource(id = CompetitionIconResolver.resolveDrawableRes(c.competitionName)),
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(9.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = listOf(c.competitionName, c.matchdayOrRound).filter { it.isNotBlank() }.joinToString(" • "),
-                                fontFamily = font,
-                                fontSize = 10.5.sp,
-                                color = Color(0xFF94A3B8),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${c.homeTeam} ${c.homeScore} - ${c.awayScore} ${c.awayTeam}",
-                                fontFamily = font,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.5.sp,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (scorersSummary.isNotBlank()) {
+            if (filteredCandidates.isEmpty()) {
+                Text(
+                    text = "Nessuna partita trovata per \"$searchQuery\".",
+                    fontFamily = font,
+                    fontSize = 12.sp,
+                    color = Color(0xFF94A3B8)
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    filteredCandidates.forEach { c ->
+                        val scorersSummary = c.events.joinToString(" • ") { ev ->
+                            val icon = if (ev.isRedCard) "🟥" else "⚽"
+                            "$icon ${ev.minuteDisplay} ${ev.description}"
+                        }
+                        val cachedCompBitmap = remember(c.leagueCode, c.competitionName, c.competitionLogoUrl) {
+                            CompetitionLogoRepository.getBestAvailableLogoInstant(
+                                context = context,
+                                leagueSlug = c.leagueCode,
+                                competitionName = c.competitionName
+                            )?.takeIf { !it.isRecycled && it.width > 0 }?.asImageBitmap()
+                        }
+                        val homeRankSuffix = if (!c.isKnockout && c.homeRank != null) " (${c.homeRank}°)" else ""
+                        val awayRankSuffix = if (!c.isKnockout && c.awayRank != null) " (${c.awayRank}°)" else ""
+                        val scoreLine = "${c.homeTeam}$homeRankSuffix ${c.homeScore} - ${c.awayScore} ${c.awayTeam}$awayRankSuffix"
+                        val minuteBadgeText = if (c.period == MatchPeriod.HALF_TIME) "⏸ ${c.minuteDisplay}" else c.minuteDisplay
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.White.copy(alpha = 0.06f))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(16.dp))
+                                .clickable { onSelectCandidate(c) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            if (cachedCompBitmap != null) {
+                                Image(
+                                    bitmap = cachedCompBitmap,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Fit,
+                                    filterQuality = FilterQuality.High,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            } else {
+                                Image(
+                                    painter = painterResource(id = CompetitionIconResolver.resolveDrawableRes(c.competitionName)),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(9.dp))
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = scorersSummary,
+                                    text = listOf(c.competitionName, c.matchdayOrRound).filter { it.isNotBlank() }.joinToString(" • "),
                                     fontFamily = font,
-                                    fontSize = 11.sp,
-                                    color = Color(0xFFCBD5E1),
+                                    fontSize = 10.5.sp,
+                                    color = Color(0xFF94A3B8),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                Text(
+                                    text = scoreLine,
+                                    fontFamily = font,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (scorersSummary.isNotBlank()) {
+                                    Text(
+                                        text = scorersSummary,
+                                        fontFamily = font,
+                                        fontSize = 11.sp,
+                                        color = Color(0xFFCBD5E1),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                text = c.minuteDisplay,
-                                fontFamily = font,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 12.sp,
-                                color = Color(0xFF4ADE80)
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = "Aggancia",
-                                fontFamily = font,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 10.5.sp,
-                                color = Color(0xFF93C5FD)
-                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = minuteBadgeText,
+                                    fontFamily = font,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 12.sp,
+                                    color = if (c.period == MatchPeriod.HALF_TIME) Color(0xFFA5B4FC) else Color(0xFF4ADE80)
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "Aggancia",
+                                    fontFamily = font,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.5.sp,
+                                    color = Color(0xFF93C5FD)
+                                )
+                            }
                         }
                     }
                 }

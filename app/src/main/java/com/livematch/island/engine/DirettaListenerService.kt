@@ -1,6 +1,7 @@
 package com.livematch.island.engine
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
@@ -133,6 +134,7 @@ class DirettaListenerService : NotificationListenerService() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val lineDeduplicator = RecentLineDeduplicator(windowMs = 15_000L)
 
     override fun onCreate() {
         super.onCreate()
@@ -160,8 +162,14 @@ class DirettaListenerService : NotificationListenerService() {
             .filter { sbn ->
                 val notif = sbn.notification ?: return@filter false
                 val pkg = sbn.packageName.orEmpty()
-                !NotificationTextExtractor.shouldIgnoreNotification(notif.flags, pkg, packageName) &&
-                    SourceAppMatcher.isSupportedSourcePackage(pkg, pkgFilter)
+                val hasTextLines = notif.extras?.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+                    ?.any { !it.isNullOrBlank() } == true
+                !NotificationTextExtractor.shouldIgnoreNotification(
+                    notificationFlags = notif.flags,
+                    packageName = pkg,
+                    ownPackageName = packageName,
+                    hasTextLines = hasTextLines
+                ) && SourceAppMatcher.isSupportedSourcePackage(pkg, pkgFilter)
             }
             .sortedBy { it.postTime }
 
@@ -184,6 +192,7 @@ class DirettaListenerService : NotificationListenerService() {
         if (instance === this) {
             instance = null
         }
+        lineDeduplicator.clear()
         scope.cancel()
         super.onDestroy()
     }
@@ -197,29 +206,105 @@ class DirettaListenerService : NotificationListenerService() {
         val notif = sbn.notification ?: return
         val pkg = sbn.packageName.orEmpty()
 
-        if (NotificationTextExtractor.shouldIgnoreNotification(notif.flags, pkg, packageName)) {
+        if (pkg.isBlank() || pkg == packageName) {
             return
         }
-
         if (!SourceAppMatcher.isSupportedSourcePackage(pkg, AppPreferences.sourcePackageFilter.value)) {
             return
         }
 
         val extracted = NotificationTextExtractor.extractFromNotification(notif)
+        if (NotificationTextExtractor.shouldIgnoreNotification(
+                notificationFlags = notif.flags,
+                packageName = pkg,
+                ownPackageName = packageName,
+                hasTextLines = extracted.textLines.isNotEmpty()
+            )
+        ) {
+            return
+        }
+
         val nowMs = System.currentTimeMillis()
-        val parseReport = DirettaNotificationParser.parseNotificationWithReport(
-            title = extracted.title,
-            bigText = extracted.bigText,
-            text = extracted.text,
-            subText = extracted.subText,
-            textLines = extracted.textLines,
-            existingMatches = MatchStateRepository.getSnapshotMatches().filter { !it.isDemo }
-        )
+        val isSummaryFlag = (notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+        val flagsDesc = "flags=0x${Integer.toHexString(notif.flags)}${if (isSummaryFlag) " [GROUP_SUMMARY]" else ""}"
+        val existingRealMatches = MatchStateRepository.getSnapshotMatches().filter { !it.isDemo }
+
+        val dedupedRowIndices = LinkedHashSet<Int>()
+        val activeLines = ArrayList<String>(extracted.textLines.size)
+        if (extracted.textLines.isNotEmpty()) {
+            extracted.textLines.forEachIndexed { idx, line ->
+                if (lineDeduplicator.shouldProcessAndMark(line, nowMs)) {
+                    activeLines.add(line)
+                } else {
+                    dedupedRowIndices.add(idx)
+                }
+            }
+        } else {
+            val singleKey = listOf(extracted.title, extracted.orderedPrimaryBodyCandidates().firstOrNull().orEmpty())
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+            if (!lineDeduplicator.shouldProcessAndMark(singleKey, nowMs)) {
+                MatchStateRepository.recordRawNotificationLog(
+                    RawNotificationLogEntry(
+                        timestampMs = nowMs,
+                        packageName = if (fromActiveScan) "$pkg (Tendina)" else pkg,
+                        title = extracted.title,
+                        text = extracted.orderedPrimaryBodyCandidates().firstOrNull().orEmpty(),
+                        details = listOf(flagsDesc, extracted.compactSummaryForLog()).filter { it.isNotBlank() }.joinToString(" | "),
+                        parseOutcome = "Deduplicata (<15s)"
+                    )
+                )
+                return
+            }
+        }
+
+        val parseReport = if (extracted.textLines.isNotEmpty() && activeLines.isEmpty()) {
+            NotificationParseReport(emptyList(), "Tutte le righe duplicate (<15s)")
+        } else {
+            DirettaNotificationParser.parseNotificationWithReport(
+                title = extracted.title,
+                bigText = extracted.bigText,
+                text = extracted.text,
+                subText = extracted.subText,
+                textLines = if (extracted.textLines.isNotEmpty()) activeLines else emptyList(),
+                existingMatches = existingRealMatches
+            )
+        }
         val parsedUpdates = parseReport.updates
 
         val filteredUpdates = parsedUpdates.filter { u ->
             AppPreferences.matchesFavoriteFilter(u.homeTeam, u.awayTeam)
         }
+
+        val rowOutcomesText = if (extracted.textLines.isNotEmpty()) {
+            var activeCursor = 0
+            extracted.textLines.mapIndexed { idx, rawLine ->
+                if (idx in dedupedRowIndices) {
+                    "[$idx] \"$rawLine\" -> DEDUP_15S"
+                } else {
+                    val outcome = parseReport.lineOutcomes.getOrNull(activeCursor++)
+                    val u = outcome?.update
+                    val status = when {
+                        u != null -> {
+                            val minStr = u.minute?.let { m -> if (u.addedMinute > 0) "$m+${u.addedMinute}'" else "$m'" }.orEmpty()
+                            "OK: ${u.eventType.name}[${u.eventSide.name}] ${u.homeTeam} ${u.homeScore}-${u.awayScore} ${u.awayTeam} $minStr (${u.scorerOrDetail})"
+                        }
+                        outcome?.ignoreReason != null -> "SKIP: ${outcome.ignoreReason}"
+                        else -> "SKIP: non riconosciuta"
+                    }
+                    "[$idx] \"$rawLine\" -> $status"
+                }
+            }.joinToString("\n")
+        } else {
+            ""
+        }
+
+        val detailsFull = listOfNotNull(
+            flagsDesc,
+            extracted.bigText.takeIf { it.isNotBlank() && it != extracted.text }?.let { "big=$it" },
+            extracted.subText.takeIf { it.isNotBlank() }?.let { "sub=$it" },
+            rowOutcomesText.takeIf { it.isNotBlank() }?.let { "EXTRA_TEXT_LINES:\n$it" }
+        ).joinToString("\n")
 
         val outcomeSummary = when {
             parsedUpdates.isEmpty() -> parseReport.ignoreReason ?: "Ignorata (non riconosciuta come evento partita)"
@@ -238,7 +323,7 @@ class DirettaListenerService : NotificationListenerService() {
                 packageName = if (fromActiveScan) "$pkg (Tendina)" else pkg,
                 title = extracted.title,
                 text = extracted.orderedPrimaryBodyCandidates().firstOrNull().orEmpty(),
-                details = extracted.compactSummaryForLog(),
+                details = detailsFull,
                 parseOutcome = outcomeSummary
             )
         )

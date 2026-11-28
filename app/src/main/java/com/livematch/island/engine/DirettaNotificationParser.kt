@@ -25,9 +25,16 @@ data class ParsedMatchUpdate(
     val rawSummary: String
 )
 
+data class LineParseOutcome(
+    val rawLine: String,
+    val update: ParsedMatchUpdate? = null,
+    val ignoreReason: String? = null
+)
+
 data class NotificationParseReport(
     val updates: List<ParsedMatchUpdate>,
-    val ignoreReason: String? = null
+    val ignoreReason: String? = null,
+    val lineOutcomes: List<LineParseOutcome> = emptyList()
 )
 
 object DirettaNotificationParser {
@@ -64,6 +71,10 @@ object DirettaNotificationParser {
         """\b(\d{1,3})\s*(?:['’′]|min\b)""",
         RegexOption.IGNORE_CASE
     )
+    private val singleLineEventRegex = Regex(
+        """^(.+?)\s+[-–—]\s+(.+?)\s+(?:(?:[⚽🟥🟨🔄❌▶️⏸️🏁⏱️🎯★⭐]+|(?:Gol|Goal|Rete)!?|\d{1,3}(?:\+\d{1,2})?['’′])\s*)*(\[)?(\d{1,2})(\])?\s*[-:]\s*(\[)?(\d{1,2})(\])?(?:\s+(.*))?$""",
+        RegexOption.IGNORE_CASE
+    )
     private val scoreBetweenTeamsRegex = Regex(
         """^(.+?)\s+(\[?\d{1,2}\]?)\s*[:\-–]\s*(\[?\d{1,2}\]?)\s+(.+?)$"""
     )
@@ -84,7 +95,8 @@ object DirettaNotificationParser {
         val awayTeam: String,
         val homeScore: Int?,
         val awayScore: Int?,
-        val bracketSide: EventSide
+        val bracketSide: EventSide,
+        val trailingDetail: String = ""
     )
 
     private data class CompetitionSpec(
@@ -141,29 +153,56 @@ object DirettaNotificationParser {
             .filter { it.isNotBlank() }
             .distinct()
 
+        // Elaborazione riga-per-riga indipendente per notifiche raggruppate (InboxStyle / GROUP_SUMMARY):
+        // non applicare mai un rifiuto globale quando sono presenti più righe, altrimenti una riga
+        // sulle formazioni scarterebbe anche un gol valido su un'altra riga del gruppo.
+        if (textLines.isNotEmpty()) {
+            val lineReports = textLines.map { line ->
+                val (u, reason) = parseSingleSegmentWithReason(
+                    header = line,
+                    body = "",
+                    existingMatches = existingMatches
+                )
+                LineParseOutcome(rawLine = line, update = u, ignoreReason = reason)
+            }
+            val lineMatches = lineReports.mapNotNull { it.update }
+            if (lineMatches.isNotEmpty()) {
+                val hintText = "$cleanTitle $subText"
+                val (fallbackComp, fallbackAccent) = extractCompetition(hintText)
+                val fallbackRound = extractMatchdayOrRound(hintText)
+                val enrichedMatches = lineMatches.map { u ->
+                    if (u.competitionName.isBlank() && fallbackComp.isNotBlank()) {
+                        u.copy(
+                            competitionName = fallbackComp,
+                            competitionAccentHex = fallbackAccent,
+                            matchdayOrRound = u.matchdayOrRound.ifBlank { fallbackRound }
+                        )
+                    } else if (u.matchdayOrRound.isBlank() && fallbackRound.isNotBlank()) {
+                        u.copy(matchdayOrRound = fallbackRound)
+                    } else {
+                        u
+                    }
+                }
+                return NotificationParseReport(
+                    updates = enrichedMatches,
+                    lineOutcomes = lineReports
+                )
+            }
+            if (textLines.size >= 2 || lineReports.first().ignoreReason == IGNORE_REASON_PREMATCH_OR_RATING) {
+                val reason = lineReports.firstNotNullOfOrNull { it.ignoreReason } ?: IGNORE_REASON_PREMATCH_OR_RATING
+                return NotificationParseReport(
+                    updates = emptyList(),
+                    ignoreReason = reason,
+                    lineOutcomes = lineReports
+                )
+            }
+        }
+
         val fullNotificationText = (listOf(cleanTitle) + bodyCandidates + textLines)
             .filter { it.isNotBlank() }
             .joinToString(" ")
         if (containsBlockedLineupOrPromo(fullNotificationText)) {
             return NotificationParseReport(emptyList(), IGNORE_REASON_PREMATCH_OR_RATING)
-        }
-
-        if (textLines.size >= 2) {
-            val lineReports = textLines.map { line ->
-                parseSingleSegmentWithReason(
-                    header = line,
-                    body = subText,
-                    existingMatches = existingMatches
-                )
-            }
-            val lineMatches = lineReports.mapNotNull { it.first }
-            if (lineMatches.isNotEmpty()) {
-                return NotificationParseReport(updates = lineMatches)
-            }
-            val reason = lineReports.firstNotNullOfOrNull { it.second }
-            if (reason != null) {
-                return NotificationParseReport(emptyList(), reason)
-            }
         }
 
         val combinedBody = when {
@@ -422,8 +461,25 @@ object DirettaNotificationParser {
                     MatchPeriod.FIRST_HALF
                 }
             }
-            else -> prevMatch?.period ?: MatchPeriod.FIRST_HALF
+            else -> {
+                if (prevMatch?.period == MatchPeriod.HALF_TIME &&
+                    minute == null &&
+                    (eventType == MatchEventType.GOAL ||
+                        eventType == MatchEventType.SCORE_UPDATE ||
+                        eventType == MatchEventType.RED_CARD ||
+                        eventType == MatchEventType.DOUBLE_YELLOW ||
+                        scoreIncreased)
+                ) {
+                    MatchPeriod.SECOND_HALF
+                } else {
+                    prevMatch?.period ?: MatchPeriod.FIRST_HALF
+                }
+            }
         }
+
+        val effectiveBodyForSide = listOf(b, extraction.trailingDetail)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
 
         val eventSide = inferEventSide(
             homeTeam = extraction.homeTeam,
@@ -433,7 +489,7 @@ object DirettaNotificationParser {
             prevMatch = prevMatch,
             bracketSide = bracketSide,
             eventType = eventType,
-            bodyText = b,
+            bodyText = effectiveBodyForSide,
             allText = allText
         )
 
@@ -444,6 +500,7 @@ object DirettaNotificationParser {
             awayTeam = extraction.awayTeam,
             body = b,
             header = h,
+            trailingDetail = extraction.trailingDetail,
             scoreFromBody = scoreSourceFromBody
         )
 
@@ -509,17 +566,54 @@ object DirettaNotificationParser {
             cleaned = leadingTagRegex.replace(cleaned, "").trim()
         }
 
+        // Formato A (riga unica completa con squadre, minuto/gol/quadre opzionali e dettaglio finale):
+        // es. "Torino - Lazio ⚽ Gol! [1] - 2", "Guidonia - Campobasso ⚽ 75' Gol! [3] - 0 Marcatore",
+        // "Frosinone - Parma 3 - 0 Frosinone, Bobc..."
+        val mSingle = singleLineEventRegex.matchEntire(cleaned)
+        if (mSingle != null) {
+            val hRaw = cleanTeamName(mSingle.groupValues[1])
+            val rawAwaySegment = mSingle.groupValues[2]
+            val aRaw = cleanTeamName(rawAwaySegment)
+            val s1Open = mSingle.groupValues[3]
+            val s1 = mSingle.groupValues[4].toIntOrNull()
+            val s2Open = mSingle.groupValues[6]
+            val s2 = mSingle.groupValues[7].toIntOrNull()
+            val trailing = mSingle.groupValues[9].trim()
+            if (hRaw.length >= 2 && aRaw.length >= 2 &&
+                s1 != null && s2 != null && s1 <= 25 && s2 <= 25 &&
+                !looksLikeGenericPhrase(hRaw, aRaw) &&
+                !timePrefixGuardRegex.containsMatchIn(rawAwaySegment)
+            ) {
+                val bSide = when {
+                    s1Open == "[" -> EventSide.HOME
+                    s2Open == "[" -> EventSide.AWAY
+                    else -> EventSide.NEUTRAL
+                }
+                return TeamScoreExtraction(
+                    homeTeam = hRaw,
+                    awayTeam = aRaw,
+                    homeScore = s1,
+                    awayScore = s2,
+                    bracketSide = bSide,
+                    trailingDetail = trailing
+                )
+            }
+        }
+
         val strippedForMatch = stripTrailingAnnotations(cleaned)
 
+        // Formato B: punteggio in mezzo alle squadre ("Roma [2] - 1 Milan" o "Roma 2 - [1] Milan")
         val m1 = scoreBetweenTeamsRegex.matchEntire(strippedForMatch)
-        if (m1 != null) {
+        if (m1 != null && !Regex("""\s+[-–—]\s+""").containsMatchIn(m1.groupValues[1])) {
             val hRaw = cleanTeamName(m1.groupValues[1])
             val s1Raw = m1.groupValues[2]
             val s2Raw = m1.groupValues[3]
             val aRaw = cleanTeamName(m1.groupValues[4])
             val s1 = s1Raw.trim('[', ']').toIntOrNull()
             val s2 = s2Raw.trim('[', ']').toIntOrNull()
-            if (hRaw.length >= 2 && aRaw.length >= 2 && s1 != null && s2 != null && s1 <= 25 && s2 <= 25) {
+            if (hRaw.length >= 2 && aRaw.length >= 2 && s1 != null && s2 != null && s1 <= 25 && s2 <= 25 &&
+                !looksLikeGenericPhrase(hRaw, aRaw)
+            ) {
                 val bSide = when {
                     s1Raw.startsWith("[") -> EventSide.HOME
                     s2Raw.startsWith("[") -> EventSide.AWAY
@@ -529,6 +623,7 @@ object DirettaNotificationParser {
             }
         }
 
+        // Formato C: squadre separate da trattino ("Torino - Lazio") e punteggio eventuale in coda o nel testo
         val m2 = teamsSeparatedRegex.matchEntire(strippedForMatch)
         if (m2 != null) {
             val hRaw = cleanTeamName(m2.groupValues[1])
@@ -734,19 +829,22 @@ object DirettaNotificationParser {
         awayTeam: String,
         body: String,
         header: String,
+        trailingDetail: String = "",
         scoreFromBody: Boolean
     ): String {
         val candidateSource = body.ifBlank {
-            if (scoreFromBody) "" else header
+            trailingDetail.ifBlank {
+                if (scoreFromBody) "" else header
+            }
         }
         var cleaned = candidateSource
 
         if (cleaned.isNotBlank()) {
             cleaned = cleaned.replace(homeTeam, "", ignoreCase = true)
             cleaned = cleaned.replace(awayTeam, "", ignoreCase = true)
+            cleaned = cleaned.replace(standaloneScoreRegex, "")
             cleaned = cleaned.replace(closedBracketAnnotationRegex, "")
             cleaned = cleaned.replace(unclosedTrailingBracketRegex, "")
-            cleaned = cleaned.replace(standaloneScoreRegex, "")
             cleaned = cleaned.replace(addedMinuteRegex, "")
             cleaned = cleaned.replace(regularMinuteRegex, "")
             cleaned = cleaned.replace(ratingOrAwardRegex, "")

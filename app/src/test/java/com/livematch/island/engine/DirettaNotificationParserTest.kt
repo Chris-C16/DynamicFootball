@@ -7,6 +7,7 @@ import com.livematch.island.model.MatchPeriod
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -582,5 +583,126 @@ class DirettaNotificationParserTest {
         ).first()
         assertEquals(MatchEventType.GOAL, scoredPen.eventType)
         assertEquals(EventSide.HOME, scoredPen.eventSide)
+    }
+
+    @Test
+    fun `parses InboxStyle mixed group without discarding valid goals when one row is lineup`() {
+        val report = DirettaNotificationParser.parseNotificationWithReport(
+            title = "3 nuovi aggiornamenti",
+            text = "Torino - Lazio ⚽ Gol! [1] - 2",
+            textLines = listOf(
+                "Torino - Lazio ⚽ Gol! [1] - 2",
+                "Charlotte - Chicago Fire ★ Lewandowski R. è nella formazione iniziale",
+                "Frosinone - Parma 3 - 0 Frosinone, Bobc..."
+            )
+        )
+
+        assertEquals(2, report.updates.size)
+        assertEquals(3, report.lineOutcomes.size)
+        assertNull(report.lineOutcomes[1].update)
+        assertEquals(DirettaNotificationParser.IGNORE_REASON_PREMATCH_OR_RATING, report.lineOutcomes[1].ignoreReason)
+
+        val g1 = report.updates[0]
+        assertEquals("Torino", g1.homeTeam)
+        assertEquals("Lazio", g1.awayTeam)
+        assertEquals(1, g1.homeScore)
+        assertEquals(2, g1.awayScore)
+        assertEquals(MatchEventType.GOAL, g1.eventType)
+        assertEquals(EventSide.HOME, g1.eventSide)
+        assertNull(g1.minute)
+
+        val g3 = report.updates[1]
+        assertEquals("Frosinone", g3.homeTeam)
+        assertEquals("Parma", g3.awayTeam)
+        assertEquals(3, g3.homeScore)
+        assertEquals(0, g3.awayScore)
+        assertEquals(EventSide.HOME, g3.eventSide)
+        assertTrue(g3.scorerOrDetail.contains("Bobc"))
+    }
+
+    @Test
+    fun `parses single line format A, bracketed score format B and title-body format C`() {
+        // Format A: single line with emoji + minute + Gol! + [score] + scorer
+        val formatA = DirettaNotificationParser.parseNotification(
+            title = "Guidonia - Campobasso ⚽ 75' Gol! [3] - 0 Marcatore"
+        ).single()
+        assertEquals("Guidonia", formatA.homeTeam)
+        assertEquals("Campobasso", formatA.awayTeam)
+        assertEquals(3, formatA.homeScore)
+        assertEquals(0, formatA.awayScore)
+        assertEquals(75, formatA.minute)
+        assertEquals(MatchEventType.GOAL, formatA.eventType)
+        assertEquals(EventSide.HOME, formatA.eventSide)
+        assertEquals("Marcatore", formatA.scorerOrDetail)
+
+        // Mixed group 2: goal + lineup
+        val group2 = DirettaNotificationParser.parseNotification(
+            title = "Diretta",
+            textLines = listOf(
+                "Guidonia - Campobasso ⚽ 75' Gol! [3] - 0 Marcatore",
+                "Frosinone - Parma Le Formazioni sono disponibili."
+            )
+        )
+        assertEquals(1, group2.size)
+        assertEquals("Guidonia", group2.first().homeTeam)
+
+        // Format B: score between teams with brackets on either side
+        val formatBHome = DirettaNotificationParser.parseNotification(
+            title = "Roma [2] - 1 Milan"
+        ).single()
+        assertEquals("Roma", formatBHome.homeTeam)
+        assertEquals("Milan", formatBHome.awayTeam)
+        assertEquals(2, formatBHome.homeScore)
+        assertEquals(1, formatBHome.awayScore)
+        assertEquals(MatchEventType.GOAL, formatBHome.eventType)
+        assertEquals(EventSide.HOME, formatBHome.eventSide)
+
+        val formatBAway = DirettaNotificationParser.parseNotification(
+            title = "Roma 2 - [1] Milan"
+        ).single()
+        assertEquals(EventSide.AWAY, formatBAway.eventSide)
+        assertEquals(MatchEventType.GOAL, formatBAway.eventType)
+
+        // Format C: separated title and text with brackets
+        val formatC1 = DirettaNotificationParser.parseNotification(
+            title = "Torino - Lazio",
+            text = "⚽ Gol! [1] - 2"
+        ).single()
+        assertEquals("Torino", formatC1.homeTeam)
+        assertEquals("Lazio", formatC1.awayTeam)
+        assertEquals(1, formatC1.homeScore)
+        assertEquals(2, formatC1.awayScore)
+        assertEquals(MatchEventType.GOAL, formatC1.eventType)
+        assertEquals(EventSide.HOME, formatC1.eventSide)
+
+        val formatC2 = DirettaNotificationParser.parseNotification(
+            title = "Guidonia - Campobasso",
+            text = "75' Gol! [3] - 0 Marcatore"
+        ).single()
+        assertEquals(75, formatC2.minute)
+        assertEquals(3, formatC2.homeScore)
+        assertEquals(0, formatC2.awayScore)
+        assertEquals(EventSide.HOME, formatC2.eventSide)
+        assertEquals("Marcatore", formatC2.scorerOrDetail)
+    }
+
+    @Test
+    fun `transitions from HALF_TIME to SECOND_HALF when goal arrives without minute`() {
+        val htMatch = existingMatch(
+            home = "Torino",
+            away = "Lazio",
+            homeScore = 0,
+            awayScore = 2,
+            period = MatchPeriod.HALF_TIME
+        )
+        val parsed = DirettaNotificationParser.parseNotification(
+            title = "Torino - Lazio ⚽ Gol! [1] - 2",
+            existingMatches = listOf(htMatch)
+        ).single()
+
+        assertEquals(MatchEventType.GOAL, parsed.eventType)
+        assertEquals(EventSide.HOME, parsed.eventSide)
+        assertNull(parsed.minute)
+        assertEquals(MatchPeriod.SECOND_HALF, parsed.period)
     }
 }

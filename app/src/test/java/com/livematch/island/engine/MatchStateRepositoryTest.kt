@@ -453,4 +453,123 @@ class MatchStateRepositoryTest {
         assertEquals(1, updated.match.homeScore)
         assertEquals(1, MatchStateRepository.getSnapshotMatches().size)
     }
+
+    @Test
+    fun `auto transitions HALF_TIME to SECOND_HALF at 46 and enriches scorer without duplicate goal`() {
+        val t0 = 20_000_000L
+        val ht = DirettaNotificationParser.parseNotification(
+            title = "Torino - Lazio 0:2",
+            text = "HT • Fine 1° tempo"
+        ).single()
+        val resHt = MatchStateRepository.ingestParsedUpdate(ht, nowMs = t0)
+        assertEquals(MatchPeriod.HALF_TIME, resHt.match.period)
+        assertEquals("HT", MatchClock.computeDisplay(resHt.match, t0).label)
+
+        // Immediate goal without minute during HALF_TIME -> jumps to SECOND_HALF 46'
+        val instantGoal = DirettaNotificationParser.parseNotification(
+            title = "Torino - Lazio ⚽ Gol! [1] - 2",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).single()
+        val resGoal = MatchStateRepository.ingestParsedUpdate(
+            instantGoal,
+            nowMs = t0 + 15_000L,
+            goalHighlightDurationMs = 6000L
+        )
+        assertEquals(MatchPeriod.SECOND_HALF, resGoal.match.period)
+        assertEquals(46, resGoal.match.anchorMinute)
+        assertEquals("46'", MatchClock.computeDisplay(resGoal.match, t0 + 15_000L).label)
+        assertTrue(resGoal.goalHighlightTriggered)
+        assertEquals(2, resGoal.match.timeline.size)
+
+        // Follow-up 10s later with minute & scorer enriches existing goal without duplicating it
+        val enrich = DirettaNotificationParser.parseNotification(
+            title = "Torino - Lazio 1:2",
+            text = "48' Zapata",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).single()
+        val resEnrich = MatchStateRepository.ingestParsedUpdate(
+            enrich,
+            nowMs = t0 + 25_000L,
+            goalHighlightDurationMs = 6000L
+        )
+        assertTrue(resEnrich.isEnrichmentOnly)
+        assertFalse(resEnrich.goalHighlightTriggered)
+        assertEquals(2, resEnrich.match.timeline.size)
+        assertEquals("Zapata", resEnrich.match.timeline.first().description)
+        assertEquals("48'", resEnrich.match.timeline.first().minuteDisplay)
+        assertEquals(48, resEnrich.match.anchorMinute)
+    }
+
+    @Test
+    fun `persists scoreboard identifiers and applies scoreboard sync updates including FT auto cleanup`() {
+        val t0 = 30_000_000L
+        val candidate = EspnLiveMatchCandidate(
+            espnEventId = "ev_coppa_77",
+            leagueCode = "ita.coppa_italia",
+            competitionName = "Coppa Italia",
+            matchdayOrRound = "Semifinale",
+            competitionAccentHex = "#10B981",
+            homeTeam = "Inter",
+            awayTeam = "Milan",
+            homeScore = 1,
+            awayScore = 0,
+            minuteDisplay = "62'",
+            minute = 62,
+            addedMinute = 0,
+            period = MatchPeriod.SECOND_HALF,
+            homeRank = null,
+            awayRank = null,
+            isKnockout = true,
+            homeLogoUrl = null,
+            awayLogoUrl = null,
+            homeColorHex = "#1D4ED8",
+            awayColorHex = "#DC2626",
+            events = emptyList(),
+            competitionLogoUrl = "https://a.espncdn.com/i/leaguelogos/soccer/500-dark/2192.png"
+        )
+        val attached = MatchStateRepository.ingestEspnLiveCandidate(candidate, nowMs = t0)
+        assertEquals("ita.coppa_italia", attached.scoreboardLeagueSlug)
+        assertEquals("ev_coppa_77", attached.scoreboardEventId)
+        assertEquals(
+            "https://a.espncdn.com/i/leaguelogos/soccer/500-dark/2192.png",
+            attached.competitionLogoUrl
+        )
+
+        // JSON serialization round-trip preserves scoreboard metadata
+        val json = MatchStateRepository.serializeToJson(listOf(attached), attached.id)
+        val (restoredList, restoredActive) = MatchStateRepository.deserializeFromJson(json)
+        assertEquals(attached.id, restoredActive)
+        val restored = restoredList.single()
+        assertEquals("ita.coppa_italia", restored.scoreboardLeagueSlug)
+        assertEquals("ev_coppa_77", restored.scoreboardEventId)
+        assertEquals(attached.competitionLogoUrl, restored.competitionLogoUrl)
+
+        // Scoreboard sync detects goal + scorer + red card
+        val syncGoal = candidate.copy(
+            homeScore = 2,
+            minute = 78,
+            minuteDisplay = "78'",
+            events = listOf(
+                EspnLiveScorer(EventSide.HOME, "78'", 78, "Barella", isRedCard = false)
+            )
+        )
+        val resGoal = MatchStateRepository.applyScoreboardSyncUpdate(attached.id, syncGoal, nowMs = t0 + 35_000L)
+        assertNotNull(resGoal)
+        assertTrue(resGoal!!.changed)
+        assertTrue(resGoal.goalHighlightTriggered)
+        assertEquals("GOL!", resGoal.match.activeAlertAt(t0 + 36_000L)?.label)
+
+        // Scoreboard sync detects FULL_TIME and schedules 5-min cleanup
+        val syncFt = syncGoal.copy(
+            period = MatchPeriod.FULL_TIME,
+            minute = 90,
+            minuteDisplay = "FT"
+        )
+        val resFt = MatchStateRepository.applyScoreboardSyncUpdate(attached.id, syncFt, nowMs = t0 + 180_000L)
+        assertEquals(MatchPeriod.FULL_TIME, resFt?.match?.period)
+        assertEquals(t0 + 180_000L, resFt?.match?.fullTimeReachedAtMs)
+        assertTrue(MatchStateRepository.cleanupExpiredMatches(t0 + 180_000L + 299_000L).isEmpty())
+        val removed = MatchStateRepository.cleanupExpiredMatches(t0 + 180_000L + 300_000L)
+        assertEquals(listOf(attached.id), removed)
+    }
 }

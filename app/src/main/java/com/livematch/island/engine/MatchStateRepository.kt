@@ -662,6 +662,9 @@ object MatchStateRepository {
                 homeRank = candidate.homeRank,
                 awayRank = candidate.awayRank,
                 isKnockout = candidate.isKnockout,
+                scoreboardLeagueSlug = candidate.leagueCode.takeIf { it.isNotBlank() },
+                scoreboardEventId = candidate.espnEventId.takeIf { it.isNotBlank() },
+                competitionLogoUrl = candidate.competitionLogoUrl ?: existing?.competitionLogoUrl,
                 isDemo = false,
                 updatedAtMs = nowMs,
                 startedAtMs = existing?.startedAtMs ?: nowMs
@@ -670,6 +673,218 @@ object MatchStateRepository {
             _activeMatchId.value = matchId
             emitAndPersistLocked()
             return liveMatch
+        }
+    }
+
+    fun applyScoreboardSyncUpdate(
+        matchId: String,
+        candidate: EspnLiveMatchCandidate,
+        goalHighlightDurationMs: Long = 6000L,
+        nowMs: Long = System.currentTimeMillis()
+    ): IngestResult? {
+        synchronized(lock) {
+            val existing = matchesMap[matchId] ?: return null
+            if (existing.isDemo) return null
+
+            val oldTotalGoals = existing.homeScore + existing.awayScore
+            val newTotalGoals = candidate.homeScore + candidate.awayScore
+            val homeDelta = candidate.homeScore - existing.homeScore
+            val awayDelta = candidate.awayScore - existing.awayScore
+            val scoreIncreased = homeDelta > 0 || awayDelta > 0
+            val scoreDecreased = homeDelta < 0 || awayDelta < 0
+            val periodChanged = candidate.period != existing.period
+
+            val oldRedCount = existing.timeline.count { it.type == MatchEventType.RED_CARD || it.type == MatchEventType.DOUBLE_YELLOW }
+            val espnRedEvents = candidate.events.filter { it.isRedCard }.sortedByDescending { it.minuteSortValue }
+            val newRedDetected = espnRedEvents.size > oldRedCount
+
+            val espnTimelineEvents = candidate.events
+                .sortedByDescending { it.minuteSortValue }
+                .map { ev ->
+                    MatchEvent(
+                        id = UUID.randomUUID().toString(),
+                        type = if (ev.isRedCard) MatchEventType.RED_CARD else MatchEventType.GOAL,
+                        side = ev.side,
+                        minuteDisplay = ev.minuteDisplay,
+                        description = if (ev.isRedCard) "Espulsione ${ev.description}" else ev.description,
+                        timestampMs = nowMs
+                    )
+                }
+
+            val goalSideFromDelta = when {
+                homeDelta > 0 && awayDelta <= 0 -> EventSide.HOME
+                awayDelta > 0 && homeDelta <= 0 -> EventSide.AWAY
+                else -> espnTimelineEvents.firstOrNull { it.type == MatchEventType.GOAL }?.side ?: EventSide.NEUTRAL
+            }
+            val redSide = espnRedEvents.firstOrNull()?.side ?: EventSide.NEUTRAL
+
+            val detectedEventType: MatchEventType? = when {
+                scoreIncreased -> MatchEventType.GOAL
+                scoreDecreased -> MatchEventType.VAR_DISALLOWED
+                newRedDetected -> MatchEventType.RED_CARD
+                periodChanged && candidate.period == MatchPeriod.FULL_TIME -> MatchEventType.FULLTIME
+                periodChanged && candidate.period == MatchPeriod.HALF_TIME -> MatchEventType.HALFTIME
+                periodChanged && candidate.period == MatchPeriod.SECOND_HALF -> MatchEventType.SECOND_HALF
+                periodChanged && candidate.period == MatchPeriod.EXTRA_TIME -> MatchEventType.EXTRA_TIME
+                periodChanged && candidate.period == MatchPeriod.PENALTIES -> MatchEventType.PENALTIES
+                else -> null
+            }
+
+            val mergedTimeline = if (espnTimelineEvents.isNotEmpty()) {
+                val baseNonEspn = existing.timeline.filter {
+                    it.type != MatchEventType.GOAL && it.type != MatchEventType.RED_CARD && it.type != MatchEventType.DOUBLE_YELLOW
+                }
+                val periodHeader = when {
+                    periodChanged && candidate.period == MatchPeriod.FULL_TIME -> listOf(
+                        MatchEvent(
+                            id = UUID.randomUUID().toString(),
+                            type = MatchEventType.FULLTIME,
+                            side = EventSide.NEUTRAL,
+                            minuteDisplay = "FT",
+                            description = "Risultato finale",
+                            timestampMs = nowMs
+                        )
+                    )
+                    periodChanged && candidate.period == MatchPeriod.HALF_TIME -> listOf(
+                        MatchEvent(
+                            id = UUID.randomUUID().toString(),
+                            type = MatchEventType.HALFTIME,
+                            side = EventSide.NEUTRAL,
+                            minuteDisplay = "HT",
+                            description = "Fine 1° tempo",
+                            timestampMs = nowMs
+                        )
+                    )
+                    else -> emptyList()
+                }
+                (periodHeader + espnTimelineEvents + baseNonEspn).take(MAX_TIMELINE_EVENTS)
+            } else if (detectedEventType != null) {
+                val statusEv = MatchEvent(
+                    id = UUID.randomUUID().toString(),
+                    type = detectedEventType,
+                    side = if (detectedEventType == MatchEventType.GOAL) goalSideFromDelta else if (detectedEventType == MatchEventType.RED_CARD) redSide else EventSide.NEUTRAL,
+                    minuteDisplay = candidate.minuteDisplay,
+                    description = when (detectedEventType) {
+                        MatchEventType.FULLTIME -> "Risultato finale"
+                        MatchEventType.HALFTIME -> "Intervallo"
+                        MatchEventType.SECOND_HALF -> "Inizio 2° tempo"
+                        else -> "${candidate.homeTeam} ${candidate.homeScore}-${candidate.awayScore} ${candidate.awayTeam}"
+                    },
+                    timestampMs = nowMs
+                )
+                (listOf(statusEv) + existing.timeline).take(MAX_TIMELINE_EVENTS)
+            } else {
+                existing.timeline
+            }
+
+            val triggeredAlert = when (detectedEventType) {
+                MatchEventType.GOAL -> buildPillEventAlert(
+                    eventType = MatchEventType.GOAL,
+                    side = goalSideFromDelta,
+                    homeColorHex = existing.homeColorHex,
+                    awayColorHex = existing.awayColorHex,
+                    addedMinutes = 0,
+                    goalDurationMs = goalHighlightDurationMs,
+                    nowMs = nowMs
+                )
+                MatchEventType.RED_CARD -> buildPillEventAlert(
+                    eventType = MatchEventType.RED_CARD,
+                    side = redSide,
+                    homeColorHex = existing.homeColorHex,
+                    awayColorHex = existing.awayColorHex,
+                    addedMinutes = 0,
+                    goalDurationMs = goalHighlightDurationMs,
+                    nowMs = nowMs
+                )
+                MatchEventType.VAR_DISALLOWED, MatchEventType.FULLTIME -> buildPillEventAlert(
+                    eventType = detectedEventType,
+                    side = if (detectedEventType == MatchEventType.VAR_DISALLOWED) goalSideFromDelta else EventSide.NEUTRAL,
+                    homeColorHex = existing.homeColorHex,
+                    awayColorHex = existing.awayColorHex,
+                    addedMinutes = 0,
+                    goalDurationMs = goalHighlightDurationMs,
+                    nowMs = nowMs
+                )
+                else -> null
+            }
+
+            val minuteAdvanced = candidate.minute != existing.anchorMinute ||
+                candidate.addedMinute != existing.anchorAddedMinute ||
+                periodChanged
+            val ranksChanged = (!candidate.isKnockout) &&
+                ((candidate.homeRank != null && candidate.homeRank != existing.homeRank) ||
+                    (candidate.awayRank != null && candidate.awayRank != existing.awayRank))
+            val timelineSignatureChanged = mergedTimeline.map { it.type.name + it.minuteDisplay + it.description } !=
+                existing.timeline.map { it.type.name + it.minuteDisplay + it.description }
+            val metaChanged = candidate.matchdayOrRound.isNotBlank() && candidate.matchdayOrRound != existing.matchdayOrRound
+
+            val anyChange = scoreIncreased || scoreDecreased || periodChanged || newRedDetected ||
+                minuteAdvanced || ranksChanged || timelineSignatureChanged || metaChanged ||
+                (newTotalGoals != oldTotalGoals)
+
+            if (!anyChange) {
+                return IngestResult(
+                    match = existing,
+                    changed = false,
+                    isCriticalEvent = false,
+                    goalHighlightTriggered = false,
+                    isEnrichmentOnly = false
+                )
+            }
+
+            val resolvedAlert = triggeredAlert ?: existing.activePillAlert?.takeIf { it.isActive(nowMs) }
+            val nextHighlightSide = when {
+                scoreIncreased -> goalSideFromDelta
+                scoreDecreased -> null
+                else -> existing.goalHighlightSide
+            }
+            val nextHighlightUntil = when {
+                scoreIncreased -> nowMs + goalHighlightDurationMs
+                scoreDecreased -> 0L
+                else -> existing.goalHighlightUntilMs
+            }
+
+            val updated = existing.copy(
+                homeScore = candidate.homeScore,
+                awayScore = candidate.awayScore,
+                period = candidate.period,
+                anchorMinute = candidate.minute,
+                anchorAddedMinute = candidate.addedMinute,
+                anchorTimestampMs = if (minuteAdvanced) nowMs else existing.anchorTimestampMs,
+                hasExplicitMinute = true,
+                timeline = mergedTimeline,
+                lastGoalSide = if (scoreIncreased) goalSideFromDelta else existing.lastGoalSide,
+                goalHighlightSide = nextHighlightSide,
+                goalHighlightUntilMs = nextHighlightUntil,
+                activePillAlert = resolvedAlert,
+                fullTimeReachedAtMs = if (candidate.period == MatchPeriod.FULL_TIME) {
+                    existing.fullTimeReachedAtMs ?: nowMs
+                } else {
+                    null
+                },
+                competitionName = candidate.competitionName.ifBlank { existing.competitionName },
+                matchdayOrRound = candidate.matchdayOrRound.ifBlank { existing.matchdayOrRound },
+                competitionAccentHex = candidate.competitionAccentHex.ifBlank { existing.competitionAccentHex },
+                homeRank = if (candidate.isKnockout) null else (candidate.homeRank ?: existing.homeRank),
+                awayRank = if (candidate.isKnockout) null else (candidate.awayRank ?: existing.awayRank),
+                isKnockout = candidate.isKnockout,
+                scoreboardLeagueSlug = candidate.leagueCode.ifBlank { existing.scoreboardLeagueSlug },
+                scoreboardEventId = candidate.espnEventId.ifBlank { existing.scoreboardEventId },
+                competitionLogoUrl = candidate.competitionLogoUrl ?: existing.competitionLogoUrl,
+                updatedAtMs = nowMs
+            )
+
+            matchesMap[matchId] = updated
+            emitAndPersistLocked()
+            val isCrit = scoreIncreased || scoreDecreased || newRedDetected ||
+                (periodChanged && (candidate.period == MatchPeriod.HALF_TIME || candidate.period == MatchPeriod.FULL_TIME))
+            return IngestResult(
+                match = updated,
+                changed = true,
+                isCriticalEvent = isCrit,
+                goalHighlightTriggered = scoreIncreased,
+                isEnrichmentOnly = false
+            )
         }
     }
 
@@ -889,6 +1104,9 @@ object MatchStateRepository {
             obj.put("homeRank", m.homeRank ?: JSONObject.NULL)
             obj.put("awayRank", m.awayRank ?: JSONObject.NULL)
             obj.put("isKnockout", m.isKnockout)
+            obj.put("scoreboardLeagueSlug", m.scoreboardLeagueSlug ?: JSONObject.NULL)
+            obj.put("scoreboardEventId", m.scoreboardEventId ?: JSONObject.NULL)
+            obj.put("competitionLogoUrl", m.competitionLogoUrl ?: JSONObject.NULL)
             obj.put("isDemo", m.isDemo)
             obj.put("updatedAtMs", m.updatedAtMs)
             obj.put("startedAtMs", m.startedAtMs)
@@ -974,6 +1192,9 @@ object MatchStateRepository {
                     homeRank = homeRank,
                     awayRank = awayRank,
                     isKnockout = obj.optBoolean("isKnockout", false),
+                    scoreboardLeagueSlug = if (obj.isNull("scoreboardLeagueSlug")) null else obj.optString("scoreboardLeagueSlug").takeIf { it.isNotBlank() },
+                    scoreboardEventId = if (obj.isNull("scoreboardEventId")) null else obj.optString("scoreboardEventId").takeIf { it.isNotBlank() },
+                    competitionLogoUrl = if (obj.isNull("competitionLogoUrl")) null else obj.optString("competitionLogoUrl").takeIf { it.isNotBlank() },
                     isDemo = obj.optBoolean("isDemo", false),
                     updatedAtMs = obj.optLong("updatedAtMs"),
                     startedAtMs = obj.optLong("startedAtMs", obj.optLong("anchorTimestampMs"))

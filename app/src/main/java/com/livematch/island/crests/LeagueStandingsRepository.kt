@@ -1,52 +1,15 @@
 package com.livematch.island.crests
 
 import android.content.Context
-import com.livematch.island.engine.MatchClock
-import com.livematch.island.model.EventSide
-import com.livematch.island.model.MatchPeriod
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-
-data class EspnLiveScorer(
-    val side: EventSide,
-    val minuteDisplay: String,
-    val minuteSortValue: Int,
-    val description: String,
-    val isRedCard: Boolean = false
-)
-
-data class EspnLiveMatchCandidate(
-    val espnEventId: String,
-    val leagueCode: String,
-    val competitionName: String,
-    val matchdayOrRound: String,
-    val competitionAccentHex: String,
-    val homeTeam: String,
-    val awayTeam: String,
-    val homeScore: Int,
-    val awayScore: Int,
-    val minuteDisplay: String,
-    val minute: Int,
-    val addedMinute: Int,
-    val period: MatchPeriod,
-    val homeRank: Int?,
-    val awayRank: Int?,
-    val isKnockout: Boolean,
-    val homeLogoUrl: String?,
-    val awayLogoUrl: String?,
-    val homeColorHex: String?,
-    val awayColorHex: String?,
-    val events: List<EspnLiveScorer>
-)
 
 data class EspnMatchEnrichment(
     val competitionName: String,
@@ -56,287 +19,88 @@ data class EspnMatchEnrichment(
     val awayRank: Int?,
     val isKnockout: Boolean,
     val homeLogoUrl: String?,
-    val awayLogoUrl: String?
+    val awayLogoUrl: String?,
+    val leagueSlug: String? = null,
+    val competitionLogoUrl: String? = null
 )
 
-data class SupportedLeague(
-    val espnCode: String,
-    val displayName: String,
-    val accentHex: String,
-    val isKnockoutDefault: Boolean = false
+data class StandingsTeamEntry(
+    val rank: Int,
+    val gamesPlayed: Int?,
+    val logoUrl: String?
 )
+
+data class StandingsTableSnapshot(
+    val bySlug: Map<String, StandingsTeamEntry>,
+    val maxGamesPlayed: Int
+) {
+    fun findTeam(teamName: String): StandingsTeamEntry? {
+        val slug = TeamAliasRegistry.canonicalMatchSlug(teamName)
+        return bySlug[slug]
+    }
+
+    fun inferMatchdayLabel(homeGamesPlayed: Int?, awayGamesPlayed: Int?): String? {
+        val base = listOfNotNull(homeGamesPlayed, awayGamesPlayed)
+            .minOrNull()
+            ?: maxGamesPlayed.takeIf { it > 0 }
+            ?: return null
+        val round = (base + 1).coerceIn(1, 60)
+        return "Giornata $round"
+    }
+}
 
 object LeagueStandingsRepository {
 
     private const val CACHE_DIR = "espn_league_cache_v1"
-    private const val CACHE_TTL_MS = 30L * 60L * 1000L // 30 minutes minimum cache
+    private const val SCOREBOARD_CACHE_TTL_MS = 25L * 60L * 1000L
+    const val STANDINGS_CACHE_TTL_MS = 6L * 60L * 60L * 1000L // 6 ore per classifiche
     private const val CONNECT_TIMEOUT_MS = 4500
     private const val READ_TIMEOUT_MS = 5500
 
-    val supportedLeagues = listOf(
-        SupportedLeague("ita.1", "Serie A", "#0EA5E9"),
-        SupportedLeague("ita.2", "Serie B", "#38BDF8"),
-        SupportedLeague("uefa.champions", "Champions League", "#2563EB"),
-        SupportedLeague("uefa.europa", "Europa League", "#F97316"),
-        SupportedLeague("uefa.europa.conf", "Conference League", "#10B981"),
-        SupportedLeague("esp.1", "La Liga", "#F43F5E"),
-        SupportedLeague("eng.1", "Premier League", "#8B5CF6"),
-        SupportedLeague("ger.1", "Bundesliga", "#EF4444"),
-        SupportedLeague("fra.1", "Ligue 1", "#14B8A6"),
-        SupportedLeague("usa.1", "MLS", "#EC4899"),
-        SupportedLeague("ita.coppa_italia", "Coppa Italia", "#10B981", isKnockoutDefault = true)
-    )
+    val supportedLeagues: List<SupportedLeague>
+        get() = LiveScoreboardClient.supportedLeagues
 
-    private data class CachedLeagueData(
+    private data class CachedStandingsData(
         val fetchedAtMs: Long,
-        val scoreboardJson: String?,
-        val standingsJson: String?
+        val rawJson: String,
+        val snapshot: StandingsTableSnapshot
     )
 
-    private data class ParsedStandingsEntry(
-        val rank: Int,
-        val logoUrl: String?
+    private data class CachedScoreboardData(
+        val fetchedAtMs: Long,
+        val rawJson: String
     )
 
-    private val memoryCache = ConcurrentHashMap<String, CachedLeagueData>()
+    private val standingsMemoryCache = ConcurrentHashMap<String, CachedStandingsData>()
+    private val scoreboardMemoryCache = ConcurrentHashMap<String, CachedScoreboardData>()
 
-    fun accentForCompetition(name: String): String {
-        val lower = name.lowercase()
-        return supportedLeagues.firstOrNull { lower.contains(it.displayName.lowercase()) }?.accentHex
-            ?: when {
-                lower.contains("serie b") -> "#38BDF8"
-                lower.contains("conference") -> "#10B981"
-                lower.contains("supercoppa") -> "#F59E0B"
-                lower.contains("mls") -> "#EC4899"
-                else -> "#38BDF8"
-            }
+    fun accentForCompetition(name: String, slug: String? = null): String {
+        return LiveScoreboardClient.accentForCompetition(name, slug)
     }
 
-    suspend fun fetchLiveScoreboardMatches(): List<EspnLiveMatchCandidate> = withContext(Dispatchers.IO) {
-        coroutineScope {
-            supportedLeagues.map { league ->
-                async {
-                    val raw = httpGet("https://site.api.espn.com/apis/site/v2/sports/soccer/${league.espnCode}/scoreboard")
-                    if (raw.isNullOrBlank()) emptyList()
-                    else parseLiveMatchesFromScoreboardJson(league, raw)
-                }
-            }.awaitAll().flatten()
-        }
+    suspend fun fetchLiveScoreboardMatches(context: Context? = null): List<EspnLiveMatchCandidate> {
+        return LiveScoreboardClient.fetchAllLiveMatches(context)
     }
 
     internal fun parseLiveMatchesFromScoreboardJson(
         league: SupportedLeague,
         scoreboardRaw: String
     ): List<EspnLiveMatchCandidate> {
-        if (scoreboardRaw.isBlank()) return emptyList()
-        val results = ArrayList<EspnLiveMatchCandidate>()
-        try {
-            val root = JSONObject(scoreboardRaw)
-            val weekNum = root.optJSONObject("week")?.optInt("number", 0)?.takeIf { it > 0 }
-            val events = root.optJSONArray("events") ?: return emptyList()
-
-            for (i in 0 until events.length()) {
-                val ev = events.optJSONObject(i) ?: continue
-                val eventId = ev.optString("id").ifBlank { "${league.espnCode}_$i" }
-                val comps = ev.optJSONArray("competitions") ?: continue
-                val comp = comps.optJSONObject(0) ?: continue
-                val statusObj = comp.optJSONObject("status") ?: ev.optJSONObject("status") ?: continue
-                val typeObj = statusObj.optJSONObject("type") ?: continue
-                val state = typeObj.optString("state").lowercase(Locale.ROOT)
-                val statusName = typeObj.optString("name").uppercase(Locale.ROOT)
-                if (state != "in") continue
-                if (statusName.contains("FINAL") || statusName.contains("FULL_TIME") || statusName.contains("POST")) continue
-
-                val competitors = comp.optJSONArray("competitors") ?: continue
-                if (competitors.length() < 2) continue
-
-                var homeObj: JSONObject? = null
-                var awayObj: JSONObject? = null
-                for (c in 0 until competitors.length()) {
-                    val item = competitors.optJSONObject(c) ?: continue
-                    when (item.optString("homeAway")) {
-                        "home" -> homeObj = item
-                        "away" -> awayObj = item
-                    }
-                }
-                if (homeObj == null || awayObj == null) continue
-
-                val hTeamObj = homeObj.optJSONObject("team") ?: continue
-                val aTeamObj = awayObj.optJSONObject("team") ?: continue
-                val homeName = hTeamObj.optString("shortDisplayName")
-                    .ifBlank { hTeamObj.optString("displayName") }
-                    .ifBlank { hTeamObj.optString("name") }
-                    .trim()
-                val awayName = aTeamObj.optString("shortDisplayName")
-                    .ifBlank { aTeamObj.optString("displayName") }
-                    .ifBlank { aTeamObj.optString("name") }
-                    .trim()
-                if (homeName.isBlank() || awayName.isBlank()) continue
-
-                val homeId = homeObj.optString("id").ifBlank { hTeamObj.optString("id") }
-                val awayId = awayObj.optString("id").ifBlank { aTeamObj.optString("id") }
-                val homeScore = homeObj.optString("score").toIntOrNull() ?: homeObj.optInt("score", 0)
-                val awayScore = awayObj.optString("score").toIntOrNull() ?: awayObj.optInt("score", 0)
-
-                val displayClock = statusObj.optString("displayClock").trim()
-                val clockSecs = statusObj.optDouble("clock", 0.0)
-                val (period, min, added) = parseEspnClockAndPeriod(statusName, displayClock, clockSecs)
-                val minuteDisplay = MatchClock.formatMinuteLabel(min, added, period)
-
-                val roundText = comp.optJSONObject("type")?.optString("text").orEmpty()
-                val noteHeadline = comp.optJSONArray("notes")?.optJSONObject(0)?.optString("headline").orEmpty()
-                val matchdayLabel = when {
-                    noteHeadline.isNotBlank() -> translateRoundLabel(noteHeadline)
-                    roundText.isNotBlank() && !roundText.equals("Standard", true) -> translateRoundLabel(roundText)
-                    weekNum != null -> "Giornata $weekNum"
-                    else -> ""
-                }
-                val isKnockout = league.isKnockoutDefault ||
-                    matchdayLabel.contains("Ottavi", true) ||
-                    matchdayLabel.contains("Quarti", true) ||
-                    matchdayLabel.contains("Semifinale", true) ||
-                    matchdayLabel.contains("Finale", true)
-
-                val homeRank = homeObj.optJSONObject("curatedRank")?.optInt("current", 0)?.takeIf { it > 0 }
-                    ?: homeObj.optInt("rank", 0).takeIf { it > 0 }
-                val awayRank = awayObj.optJSONObject("curatedRank")?.optInt("current", 0)?.takeIf { it > 0 }
-                    ?: awayObj.optInt("rank", 0).takeIf { it > 0 }
-
-                val hLogo = hTeamObj.optString("logo").takeIf { it.startsWith("http") }
-                val aLogo = aTeamObj.optString("logo").takeIf { it.startsWith("http") }
-                val hColor = normalizeEspnHexColor(hTeamObj.optString("color"))
-                val aColor = normalizeEspnHexColor(aTeamObj.optString("color"))
-
-                val parsedEvents = parseEspnDetails(comp, homeId, awayId)
-
-                results.add(
-                    EspnLiveMatchCandidate(
-                        espnEventId = eventId,
-                        leagueCode = league.espnCode,
-                        competitionName = league.displayName,
-                        matchdayOrRound = matchdayLabel,
-                        competitionAccentHex = league.accentHex,
-                        homeTeam = homeName,
-                        awayTeam = awayName,
-                        homeScore = homeScore,
-                        awayScore = awayScore,
-                        minuteDisplay = minuteDisplay,
-                        minute = min,
-                        addedMinute = added,
-                        period = period,
-                        homeRank = if (isKnockout) null else homeRank,
-                        awayRank = if (isKnockout) null else awayRank,
-                        isKnockout = isKnockout,
-                        homeLogoUrl = hLogo,
-                        awayLogoUrl = aLogo,
-                        homeColorHex = hColor,
-                        awayColorHex = aColor,
-                        events = parsedEvents
-                    )
-                )
-            }
-        } catch (_: Throwable) {
-        }
-        return results
+        return LiveScoreboardClient.parseLiveMatchesFromScoreboardJson(league, scoreboardRaw, includeFinal = false)
     }
 
-    private fun parseEspnClockAndPeriod(
-        statusName: String,
-        displayClock: String,
-        clockSecs: Double
-    ): Triple<MatchPeriod, Int, Int> {
-        if (statusName.contains("HALFTIME") || displayClock.equals("HT", true)) {
-            return Triple(MatchPeriod.HALF_TIME, 45, 0)
-        }
-        if (statusName.contains("SHOOTOUT") || displayClock.equals("PEN", true)) {
-            return Triple(MatchPeriod.PENALTIES, 120, 0)
-        }
-        val cleanClock = displayClock.replace("'+", "+").replace("’+", "+").trim()
-        val addedMatch = Regex("""(\d{1,3})\+(\d{1,2})""").find(cleanClock)
-        val regMatch = Regex("""(\d{1,3})""").find(cleanClock)
-        val parsedMin = addedMatch?.groupValues?.get(1)?.toIntOrNull()
-            ?: regMatch?.groupValues?.get(1)?.toIntOrNull()
-            ?: (clockSecs / 60.0).toInt().coerceAtLeast(1)
-        val parsedAdded = addedMatch?.groupValues?.get(2)?.toIntOrNull() ?: 0
+    suspend fun getStandingsSnapshotIfApplicable(
+        context: Context,
+        leagueSlug: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): StandingsTableSnapshot? = withContext(Dispatchers.IO) {
+        val league = LiveScoreboardClient.leagueForSlug(leagueSlug)
+        if (league?.isKnockoutDefault == true) return@withContext null
+        val cleanSlug = leagueSlug.trim().lowercase(Locale.ROOT)
+        if (cleanSlug.isBlank() || cleanSlug == "soccer.unknown") return@withContext null
 
-        val isExtraTime = statusName.contains("OVERTIME") || statusName.contains("EXTRA")
-        if (isExtraTime) {
-            return Triple(MatchPeriod.EXTRA_TIME, parsedMin.coerceIn(91, 125), parsedAdded)
-        }
-        val isSecondHalf = statusName.contains("SECOND_HALF") || parsedMin >= 46
-        if (isSecondHalf) {
-            return if (parsedMin > 90 && parsedAdded == 0) {
-                Triple(MatchPeriod.SECOND_HALF, 90, (parsedMin - 90).coerceAtLeast(1))
-            } else {
-                Triple(MatchPeriod.SECOND_HALF, parsedMin.coerceIn(46, 90), parsedAdded)
-            }
-        }
-        return if (parsedMin > 45 && parsedAdded == 0) {
-            Triple(MatchPeriod.FIRST_HALF, 45, (parsedMin - 45).coerceAtLeast(1))
-        } else {
-            Triple(MatchPeriod.FIRST_HALF, parsedMin.coerceIn(1, 45), parsedAdded)
-        }
-    }
-
-    private fun parseEspnDetails(
-        comp: JSONObject,
-        homeId: String,
-        awayId: String
-    ): List<EspnLiveScorer> {
-        val details = comp.optJSONArray("details") ?: return emptyList()
-        val list = ArrayList<EspnLiveScorer>()
-        for (i in 0 until details.length()) {
-            val d = details.optJSONObject(i) ?: continue
-            val isGoal = d.optBoolean("scoringPlay", false)
-            val isRed = d.optBoolean("redCard", false)
-            if (!isGoal && !isRed) continue
-
-            val teamId = d.optJSONObject("team")?.optString("id").orEmpty()
-            val side = when (teamId) {
-                homeId -> EventSide.HOME
-                awayId -> EventSide.AWAY
-                else -> EventSide.NEUTRAL
-            }
-            if (side == EventSide.NEUTRAL) continue
-
-            val clockObj = d.optJSONObject("clock")
-            val rawClock = clockObj?.optString("displayValue").orEmpty().replace("'+", "+").trim()
-            val secs = clockObj?.optDouble("value", 0.0) ?: 0.0
-            val sortMin = Regex("""\d{1,3}""").find(rawClock)?.value?.toIntOrNull()
-                ?: (secs / 60.0).toInt().coerceAtLeast(1)
-            val displayMin = rawClock.ifBlank { "${sortMin}'" }.let {
-                if (it.endsWith("'")) it else "$it'"
-            }
-
-            val athlete = d.optJSONArray("athletesInvolved")?.optJSONObject(0)
-            val playerName = athlete?.optString("shortName")
-                ?.ifBlank { athlete.optString("displayName") }
-                ?.trim()
-                .orEmpty()
-                .ifBlank { if (isRed) "Espulsione" else "Gol" }
-            val tags = buildString {
-                if (isGoal && d.optBoolean("ownGoal", false)) append(" (Aut.)")
-                if (isGoal && d.optBoolean("penaltyKick", false)) append(" (Rig.)")
-            }
-
-            list.add(
-                EspnLiveScorer(
-                    side = side,
-                    minuteDisplay = displayMin,
-                    minuteSortValue = sortMin,
-                    description = "$playerName$tags",
-                    isRedCard = isRed && !isGoal
-                )
-            )
-        }
-        return list.sortedBy { it.minuteSortValue }
-    }
-
-    private fun normalizeEspnHexColor(raw: String): String? {
-        val hex = raw.trim().removePrefix("#")
-        if (hex.length != 6) return null
-        if (!hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return null
-        return "#${hex.uppercase(Locale.ROOT)}"
+        val cached = getOrFetchStandings(context.applicationContext, cleanSlug, nowMs)
+        cached?.snapshot
     }
 
     suspend fun enrichMatchFromEspn(
@@ -358,20 +122,21 @@ object LeagueStandingsRepository {
         }
 
         for (league in orderedLeagues) {
-            val cached = getOrFetchLeagueData(context, league.espnCode, nowMs) ?: continue
+            val sbRaw = getOrFetchScoreboardForEnrichment(context, league.espnCode, nowMs)
+            val standings = if (league.isKnockoutDefault) null else getOrFetchStandings(context, league.espnCode, nowMs)?.snapshot
+
             val scoreboardEnrichment = parseFromScoreboard(
                 league = league,
-                scoreboardRaw = cached.scoreboardJson,
-                standingsRaw = cached.standingsJson,
+                scoreboardRaw = sbRaw,
+                standings = standings,
                 homeSlug = homeSlug,
                 awaySlug = awaySlug
             )
             if (scoreboardEnrichment != null) return@withContext scoreboardEnrichment
 
-            // Fallback: check standings directly if both teams appear in the same league table
             val tableEnrichment = parseFromStandingsOnly(
                 league = league,
-                standingsRaw = cached.standingsJson,
+                standings = standings,
                 homeSlug = homeSlug,
                 awaySlug = awaySlug
             )
@@ -380,64 +145,109 @@ object LeagueStandingsRepository {
         null
     }
 
-    private fun getOrFetchLeagueData(
+    private fun getOrFetchStandings(
         context: Context,
         leagueCode: String,
         nowMs: Long
-    ): CachedLeagueData? {
-        val mem = memoryCache[leagueCode]
-        if (mem != null && (nowMs - mem.fetchedAtMs) < CACHE_TTL_MS) {
-            return mem
+    ): CachedStandingsData? {
+        standingsMemoryCache[leagueCode]?.let { mem ->
+            if ((nowMs - mem.fetchedAtMs) < STANDINGS_CACHE_TTL_MS) {
+                return mem
+            }
         }
 
         val dir = File(context.applicationContext.filesDir, CACHE_DIR)
         if (!dir.exists()) dir.mkdirs()
-        val sbFile = File(dir, "${leagueCode}_scoreboard.json")
-        val stFile = File(dir, "${leagueCode}_standings.json")
-        val tsFile = File(dir, "${leagueCode}_ts.txt")
+        val safeCode = sanitizeSlugForFile(leagueCode)
+        val stFile = File(dir, "${safeCode}_standings.json")
+        val tsFile = File(dir, "${safeCode}_standings_ts.txt")
 
-        if (tsFile.exists() && (sbFile.exists() || stFile.exists())) {
+        if (tsFile.exists() && stFile.exists()) {
             val diskTs = tsFile.readText().trim().toLongOrNull() ?: 0L
-            if (nowMs - diskTs < CACHE_TTL_MS) {
-                val entry = CachedLeagueData(
-                    fetchedAtMs = diskTs,
-                    scoreboardJson = sbFile.takeIf { it.exists() }?.readText(),
-                    standingsJson = stFile.takeIf { it.exists() }?.readText()
-                )
-                memoryCache[leagueCode] = entry
-                return entry
+            if ((nowMs - diskTs) < STANDINGS_CACHE_TTL_MS) {
+                val raw = runCatching { stFile.readText() }.getOrNull()
+                if (!raw.isNullOrBlank()) {
+                    val parsed = parseStandingsSnapshot(raw)
+                    if (parsed.bySlug.isNotEmpty()) {
+                        val entry = CachedStandingsData(diskTs, raw, parsed)
+                        standingsMemoryCache[leagueCode] = entry
+                        return entry
+                    }
+                }
             }
         }
 
-        val sbJson = httpGet("https://site.api.espn.com/apis/site/v2/sports/soccer/$leagueCode/scoreboard")
         val stJson = httpGet("https://site.api.espn.com/apis/v2/sports/soccer/$leagueCode/standings")
-        if (sbJson == null && stJson == null) {
-            // Return stale cache if offline rather than nothing
-            if (sbFile.exists() || stFile.exists()) {
-                return CachedLeagueData(
-                    fetchedAtMs = nowMs - CACHE_TTL_MS + 60_000L,
-                    scoreboardJson = sbFile.takeIf { it.exists() }?.readText(),
-                    standingsJson = stFile.takeIf { it.exists() }?.readText()
-                )
+            ?: httpGet("https://site.api.espn.com/apis/site/v2/sports/soccer/$leagueCode/standings")
+
+        if (stJson.isNullOrBlank()) {
+            val staleRaw = stFile.takeIf { it.exists() }?.let { runCatching { it.readText() }.getOrNull() }
+            if (!staleRaw.isNullOrBlank()) {
+                val parsed = parseStandingsSnapshot(staleRaw)
+                if (parsed.bySlug.isNotEmpty()) {
+                    return CachedStandingsData(nowMs - STANDINGS_CACHE_TTL_MS + 60_000L, staleRaw, parsed)
+                }
             }
             return null
         }
 
+        val parsed = parseStandingsSnapshot(stJson)
+        if (parsed.bySlug.isEmpty()) return null
+
         runCatching {
-            if (sbJson != null) sbFile.writeText(sbJson)
-            if (stJson != null) stFile.writeText(stJson)
+            stFile.writeText(stJson)
             tsFile.writeText(nowMs.toString())
         }
-
-        val fresh = CachedLeagueData(nowMs, sbJson, stJson)
-        memoryCache[leagueCode] = fresh
+        val fresh = CachedStandingsData(nowMs, stJson, parsed)
+        standingsMemoryCache[leagueCode] = fresh
         return fresh
+    }
+
+    private fun getOrFetchScoreboardForEnrichment(
+        context: Context,
+        leagueCode: String,
+        nowMs: Long
+    ): String? {
+        scoreboardMemoryCache[leagueCode]?.let { mem ->
+            if ((nowMs - mem.fetchedAtMs) < SCOREBOARD_CACHE_TTL_MS) {
+                return mem.rawJson
+            }
+        }
+
+        val dir = File(context.applicationContext.filesDir, CACHE_DIR)
+        if (!dir.exists()) dir.mkdirs()
+        val safeCode = sanitizeSlugForFile(leagueCode)
+        val sbFile = File(dir, "${safeCode}_scoreboard.json")
+        val tsFile = File(dir, "${safeCode}_sb_ts.txt")
+
+        if (tsFile.exists() && sbFile.exists()) {
+            val diskTs = tsFile.readText().trim().toLongOrNull() ?: 0L
+            if ((nowMs - diskTs) < SCOREBOARD_CACHE_TTL_MS) {
+                val raw = runCatching { sbFile.readText() }.getOrNull()
+                if (!raw.isNullOrBlank()) {
+                    scoreboardMemoryCache[leagueCode] = CachedScoreboardData(diskTs, raw)
+                    return raw
+                }
+            }
+        }
+
+        val sbJson = httpGet("https://site.api.espn.com/apis/site/v2/sports/soccer/$leagueCode/scoreboard")
+        if (sbJson.isNullOrBlank()) {
+            return sbFile.takeIf { it.exists() }?.let { runCatching { it.readText() }.getOrNull() }
+        }
+
+        runCatching {
+            sbFile.writeText(sbJson)
+            tsFile.writeText(nowMs.toString())
+        }
+        scoreboardMemoryCache[leagueCode] = CachedScoreboardData(nowMs, sbJson)
+        return sbJson
     }
 
     private fun parseFromScoreboard(
         league: SupportedLeague,
         scoreboardRaw: String?,
-        standingsRaw: String?,
+        standings: StandingsTableSnapshot?,
         homeSlug: String,
         awaySlug: String
     ): EspnMatchEnrichment? {
@@ -445,8 +255,8 @@ object LeagueStandingsRepository {
         return try {
             val root = JSONObject(scoreboardRaw)
             val weekNum = root.optJSONObject("week")?.optInt("number", 0)?.takeIf { it > 0 }
+            val leagueLogoUrl = LiveScoreboardClient.extractBestLogoUrl(root.optJSONArray("leagues")?.optJSONObject(0))
             val events = root.optJSONArray("events") ?: return null
-            val standingsIndex = buildStandingsIndex(standingsRaw)
 
             for (i in 0 until events.length()) {
                 val ev = events.optJSONObject(i) ?: continue
@@ -473,28 +283,40 @@ object LeagueStandingsRepository {
                 val aNames = collectCandidateSlugs(aTeamObj)
 
                 if (homeSlug in hNames && awaySlug in aNames) {
-                    val hStanding = standingsIndex[homeSlug] ?: hNames.firstNotNullOfOrNull { standingsIndex[it] }
-                    val aStanding = standingsIndex[awaySlug] ?: aNames.firstNotNullOfOrNull { standingsIndex[it] }
+                    val hStanding = standings?.bySlug?.get(homeSlug)
+                        ?: hNames.firstNotNullOfOrNull { standings?.bySlug?.get(it) }
+                    val aStanding = standings?.bySlug?.get(awaySlug)
+                        ?: aNames.firstNotNullOfOrNull { standings?.bySlug?.get(it) }
 
                     val roundText = comp.optJSONObject("type")?.optString("text").orEmpty()
                     val notes = comp.optJSONArray("notes")
                     val noteHeadline = notes?.optJSONObject(0)?.optString("headline").orEmpty()
+                    val rawRound = when {
+                        noteHeadline.isNotBlank() -> noteHeadline
+                        roundText.isNotBlank() && !roundText.equals("Standard", true) -> roundText
+                        else -> ""
+                    }
+                    val translatedRound = if (rawRound.isNotBlank()) {
+                        LiveScoreboardClient.translateRoundLabel(rawRound, weekNum)
+                    } else {
+                        ""
+                    }
+                    val isKnockout = league.isKnockoutDefault ||
+                        LiveScoreboardClient.isKnockoutStageLabel(translatedRound) ||
+                        LiveScoreboardClient.isKnockoutStageLabel(rawRound)
 
                     val matchdayLabel = when {
-                        noteHeadline.isNotBlank() -> translateRoundLabel(noteHeadline)
-                        roundText.isNotBlank() && !roundText.equals("Standard", true) -> translateRoundLabel(roundText)
-                        weekNum != null -> "Giornata $weekNum"
+                        translatedRound.isNotBlank() -> translatedRound
+                        !isKnockout && weekNum != null -> "Giornata $weekNum"
+                        !isKnockout && standings != null -> standings.inferMatchdayLabel(
+                            hStanding?.gamesPlayed,
+                            aStanding?.gamesPlayed
+                        ).orEmpty()
                         else -> ""
                     }
 
-                    val isKnockout = league.isKnockoutDefault ||
-                        matchdayLabel.contains("Ottavi", true) ||
-                        matchdayLabel.contains("Quarti", true) ||
-                        matchdayLabel.contains("Semifinale", true) ||
-                        matchdayLabel.contains("Finale", true)
-
-                    val hLogo = hTeamObj.optString("logo").takeIf { it.startsWith("http") } ?: hStanding?.logoUrl
-                    val aLogo = aTeamObj.optString("logo").takeIf { it.startsWith("http") } ?: aStanding?.logoUrl
+                    val hLogo = LiveScoreboardClient.extractBestLogoUrl(hTeamObj) ?: hStanding?.logoUrl
+                    val aLogo = LiveScoreboardClient.extractBestLogoUrl(aTeamObj) ?: aStanding?.logoUrl
 
                     return EspnMatchEnrichment(
                         competitionName = league.displayName,
@@ -504,7 +326,9 @@ object LeagueStandingsRepository {
                         awayRank = if (isKnockout) null else aStanding?.rank,
                         isKnockout = isKnockout,
                         homeLogoUrl = hLogo,
-                        awayLogoUrl = aLogo
+                        awayLogoUrl = aLogo,
+                        leagueSlug = league.espnCode,
+                        competitionLogoUrl = leagueLogoUrl
                     )
                 }
             }
@@ -516,29 +340,36 @@ object LeagueStandingsRepository {
 
     private fun parseFromStandingsOnly(
         league: SupportedLeague,
-        standingsRaw: String?,
+        standings: StandingsTableSnapshot?,
         homeSlug: String,
         awaySlug: String
     ): EspnMatchEnrichment? {
-        if (standingsRaw.isNullOrBlank()) return null
-        val index = buildStandingsIndex(standingsRaw)
-        val h = index[homeSlug] ?: return null
-        val a = index[awaySlug] ?: return null
+        if (standings == null) return null
+        val h = standings.bySlug[homeSlug] ?: return null
+        val a = standings.bySlug[awaySlug] ?: return null
+        val roundLabel = if (league.isKnockoutDefault) {
+            ""
+        } else {
+            standings.inferMatchdayLabel(h.gamesPlayed, a.gamesPlayed).orEmpty()
+        }
         return EspnMatchEnrichment(
             competitionName = league.displayName,
-            matchdayOrRound = "",
+            matchdayOrRound = roundLabel,
             competitionAccentHex = league.accentHex,
             homeRank = if (league.isKnockoutDefault) null else h.rank,
             awayRank = if (league.isKnockoutDefault) null else a.rank,
             isKnockout = league.isKnockoutDefault,
             homeLogoUrl = h.logoUrl,
-            awayLogoUrl = a.logoUrl
+            awayLogoUrl = a.logoUrl,
+            leagueSlug = league.espnCode,
+            competitionLogoUrl = null
         )
     }
 
-    private fun buildStandingsIndex(standingsRaw: String?): Map<String, ParsedStandingsEntry> {
-        if (standingsRaw.isNullOrBlank()) return emptyMap()
-        val result = HashMap<String, ParsedStandingsEntry>()
+    internal fun parseStandingsSnapshot(standingsRaw: String?): StandingsTableSnapshot {
+        if (standingsRaw.isNullOrBlank()) return StandingsTableSnapshot(emptyMap(), 0)
+        val result = HashMap<String, StandingsTeamEntry>()
+        var maxPlayed = 0
         try {
             val root = JSONObject(standingsRaw)
             val children = root.optJSONArray("children")
@@ -546,45 +377,50 @@ object LeagueStandingsRepository {
                 for (i in 0 until children.length()) {
                     val child = children.optJSONObject(i) ?: continue
                     val entries = child.optJSONObject("standings")?.optJSONArray("entries") ?: continue
-                    parseEntriesArray(entries, result)
+                    maxPlayed = maxOf(maxPlayed, parseEntriesArray(entries, result))
                 }
             }
             val directEntries = root.optJSONObject("standings")?.optJSONArray("entries")
             if (directEntries != null) {
-                parseEntriesArray(directEntries, result)
+                maxPlayed = maxOf(maxPlayed, parseEntriesArray(directEntries, result))
             }
         } catch (_: Throwable) {
         }
-        return result
+        return StandingsTableSnapshot(result, maxPlayed)
     }
 
     private fun parseEntriesArray(
-        entries: org.json.JSONArray,
-        out: MutableMap<String, ParsedStandingsEntry>
-    ) {
+        entries: JSONArray,
+        out: MutableMap<String, StandingsTeamEntry>
+    ): Int {
+        var maxPlayed = 0
         for (i in 0 until entries.length()) {
             val entry = entries.optJSONObject(i) ?: continue
             val team = entry.optJSONObject("team") ?: continue
             var rank: Int? = null
+            var gamesPlayed: Int? = null
             val stats = entry.optJSONArray("stats")
             if (stats != null) {
                 for (s in 0 until stats.length()) {
                     val stat = stats.optJSONObject(s) ?: continue
-                    if (stat.optString("name") == "rank") {
-                        rank = stat.optInt("value", 0).takeIf { it > 0 }
-                        break
+                    when (stat.optString("name")) {
+                        "rank" -> rank = stat.optInt("value", 0).takeIf { it > 0 }
+                        "gamesPlayed" -> gamesPlayed = stat.optInt("value", -1).takeIf { it >= 0 }
                     }
                 }
             }
+            if (gamesPlayed != null && gamesPlayed > maxPlayed) {
+                maxPlayed = gamesPlayed
+            }
             val resolvedRank = rank ?: (i + 1)
-            val logos = team.optJSONArray("logos")
-            val logoUrl = logos?.optJSONObject(0)?.optString("href")?.takeIf { it.startsWith("http") }
+            val logoUrl = LiveScoreboardClient.extractBestLogoUrl(team)
             val slugs = collectCandidateSlugs(team)
-            val parsed = ParsedStandingsEntry(resolvedRank, logoUrl)
+            val parsed = StandingsTeamEntry(resolvedRank, gamesPlayed, logoUrl)
             for (slug in slugs) {
                 out[slug] = parsed
             }
         }
+        return maxPlayed
     }
 
     private fun collectCandidateSlugs(teamObj: JSONObject): Set<String> {
@@ -602,18 +438,8 @@ object LeagueStandingsRepository {
         return slugs
     }
 
-    private fun translateRoundLabel(raw: String): String {
-        val lower = raw.lowercase()
-        return when {
-            lower.contains("round of 16") -> "Ottavi"
-            lower.contains("quarter") -> "Quarti"
-            lower.contains("semifinal") || lower.contains("semi-final") -> "Semifinale"
-            lower.contains("final") && !lower.contains("quarter") && !lower.contains("semi") -> "Finale"
-            else -> {
-                val num = Regex("""\b(\d{1,2})\b""").find(raw)?.groupValues?.get(1)
-                if (num != null) "Giornata $num" else raw.take(24)
-            }
-        }
+    private fun sanitizeSlugForFile(raw: String): String {
+        return raw.trim().lowercase(Locale.ROOT).replace(Regex("[^a-z0-9._-]+"), "_")
     }
 
     private fun httpGet(urlStr: String): String? {

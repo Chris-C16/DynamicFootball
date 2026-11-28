@@ -16,14 +16,18 @@ import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.livematch.island.AppPreferences
+import com.livematch.island.crests.CompetitionLogoRepository
+import com.livematch.island.crests.LiveScoreboardClient
 import com.livematch.island.crests.TeamCrestRepository
 import com.livematch.island.engine.MatchClock
 import com.livematch.island.engine.MatchStateRepository
+import com.livematch.island.model.MatchPeriod
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -34,10 +38,14 @@ class MatchIslandForegroundService : Service() {
         const val ACTION_SYNC = "com.livematch.island.service.ACTION_SYNC"
         const val ACTION_STOP = "com.livematch.island.service.ACTION_STOP"
         const val ACTION_CLEANUP = "com.livematch.island.service.ACTION_CLEANUP"
+        const val ACTION_SYNC_SCOREBOARD = "com.livematch.island.service.ACTION_SYNC_SCOREBOARD"
         const val EXTRA_FORCE_FLOAT = "extra_force_float"
         const val EXTRA_CRITICAL_EVENT = "extra_critical_event"
         const val EXTRA_FORCE_NOTIFY = "extra_force_notify"
         private const val CLEANUP_ALARM_REQUEST_CODE = 4201
+        private const val SCOREBOARD_ALARM_REQUEST_CODE = 4202
+        private const val SCOREBOARD_SCREEN_ON_INTERVAL_MS = 35_000L
+        private const val SCOREBOARD_CRITICAL_SCREEN_OFF_INTERVAL_MS = 60_000L
 
         fun syncNow(
             context: Context,
@@ -78,6 +86,7 @@ class MatchIslandForegroundService : Service() {
     private var alarmManager: AlarmManager? = null
     private var syncJob: Job? = null
     private var crestFetchJob: Job? = null
+    private var scoreboardSyncJob: Job? = null
     private var isForegroundActive = false
     private var isScreenReceiverRegistered = false
 
@@ -87,9 +96,14 @@ class MatchIslandForegroundService : Service() {
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     performSync(forceFloat = false, isCriticalEvent = true, forceNotify = true)
                     scheduleNextMinuteTick()
+                    if (hasTrackedScoreboardMatches()) {
+                        triggerScoreboardSyncNow()
+                    }
+                    scheduleNextScoreboardSync()
                 }
                 Intent.ACTION_SCREEN_OFF -> {
                     handler.removeCallbacks(minuteTickRunnable)
+                    scheduleNextScoreboardSync()
                 }
             }
         }
@@ -100,6 +114,12 @@ class MatchIslandForegroundService : Service() {
             if (!isScreenInteractive()) return
             performSync(forceFloat = false, isCriticalEvent = false, forceNotify = false)
             scheduleNextMinuteTick()
+        }
+    }
+
+    private val scoreboardSyncRunnable = object : Runnable {
+        override fun run() {
+            triggerScoreboardSyncNow()
         }
     }
 
@@ -165,6 +185,10 @@ class MatchIslandForegroundService : Service() {
                 runCleanupCheck()
                 return if (MatchStateRepository.getSnapshotMatches().isEmpty()) START_NOT_STICKY else START_STICKY
             }
+            ACTION_SYNC_SCOREBOARD -> {
+                triggerScoreboardSyncNow()
+                return if (MatchStateRepository.getSnapshotMatches().isEmpty()) START_NOT_STICKY else START_STICKY
+            }
             else -> {
                 val forceFloat = intent?.getBooleanExtra(EXTRA_FORCE_FLOAT, false) ?: false
                 val isCritical = intent?.getBooleanExtra(EXTRA_CRITICAL_EVENT, true) ?: true
@@ -184,12 +208,14 @@ class MatchIslandForegroundService : Service() {
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         cancelCleanupAlarm()
+        cancelScoreboardAlarm()
         if (isScreenReceiverRegistered) {
             runCatching { unregisterReceiver(screenOnReceiver) }
             isScreenReceiverRegistered = false
         }
         syncJob?.cancel()
         crestFetchJob?.cancel()
+        scoreboardSyncJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -298,26 +324,47 @@ class MatchIslandForegroundService : Service() {
             scheduleHighlightResetIfNeeded(refreshedActive, ts)
             scheduleNextMinuteTick()
             scheduleNextCleanup(ts)
+            scheduleNextScoreboardSync(ts)
 
             val homeReady = TeamCrestRepository.isCrestResolvedOrNegativeCached(applicationContext, refreshedActive.homeTeam)
             val awayReady = TeamCrestRepository.isCrestResolvedOrNegativeCached(applicationContext, refreshedActive.awayTeam)
-            if (!homeReady || !awayReady) {
+            val compLogoReady = CompetitionLogoRepository.isLogoResolvedOrNegativeCached(
+                context = applicationContext,
+                leagueSlug = refreshedActive.scoreboardLeagueSlug,
+                competitionName = refreshedActive.competitionName
+            )
+            if (!homeReady || !awayReady || !compLogoReady) {
                 val targetMatchId = refreshedActive.id
                 val targetHomeTeam = refreshedActive.homeTeam
                 val targetAwayTeam = refreshedActive.awayTeam
+                val targetLeagueSlug = refreshedActive.scoreboardLeagueSlug
+                val targetCompName = refreshedActive.competitionName
+                val targetCompLogoUrl = refreshedActive.competitionLogoUrl
                 crestFetchJob?.cancel()
                 crestFetchJob = serviceScope.launch(Dispatchers.IO) {
-                    val (hc, ac) = coroutineScope {
+                    val (hc, ac, compBmp) = coroutineScope {
                         val hDef = async { TeamCrestRepository.getOrFetchCrest(applicationContext, targetHomeTeam) }
                         val aDef = async { TeamCrestRepository.getOrFetchCrest(applicationContext, targetAwayTeam) }
-                        hDef.await() to aDef.await()
+                        val cDef = async {
+                            if (targetCompName.isNotBlank() || !targetLeagueSlug.isNullOrBlank()) {
+                                CompetitionLogoRepository.getOrFetchLogo(
+                                    context = applicationContext,
+                                    leagueSlug = targetLeagueSlug,
+                                    competitionName = targetCompName,
+                                    preferredLogoUrl = targetCompLogoUrl
+                                )
+                            } else {
+                                null
+                            }
+                        }
+                        Triple(hDef.await(), aDef.await(), cDef.await())
                     }
                     MatchStateRepository.updateTeamCrestColors(
                         matchId = targetMatchId,
                         homeColorHex = hc.dominantColorHex,
                         awayColorHex = ac.dominantColorHex
                     )
-                    if (!hc.isFallbackShield || !ac.isFallbackShield) {
+                    if (!hc.isFallbackShield || !ac.isFallbackShield || compBmp != null) {
                         val nowPost = System.currentTimeMillis()
                         MatchStateRepository.expireAlertsIfNeeded(nowPost)
                         val currentActive = MatchStateRepository.getActiveMatch()
@@ -414,11 +461,166 @@ class MatchIslandForegroundService : Service() {
     private fun stopIslandAndSelf() {
         handler.removeCallbacksAndMessages(null)
         cancelCleanupAlarm()
+        cancelScoreboardAlarm()
+        scoreboardSyncJob?.cancel()
         notifier.cancelIslandNotification()
         if (isForegroundActive) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             isForegroundActive = false
         }
         stopSelf()
+    }
+
+    private fun trackedScoreboardMatches() = MatchStateRepository.getSnapshotMatches().filter {
+        !it.isDemo &&
+            !it.scoreboardEventId.isNullOrBlank() &&
+            !it.scoreboardLeagueSlug.isNullOrBlank() &&
+            it.period != MatchPeriod.FULL_TIME
+    }
+
+    private fun hasTrackedScoreboardMatches(): Boolean = trackedScoreboardMatches().isNotEmpty()
+
+    private fun isNearHalfOrFullTimeForScreenOff(nowMs: Long): Boolean {
+        return trackedScoreboardMatches().any { m ->
+            val clock = MatchClock.computeDisplay(m, nowMs)
+            (m.period == MatchPeriod.FIRST_HALF && clock.minute >= 44) ||
+                ((m.period == MatchPeriod.SECOND_HALF || m.period == MatchPeriod.EXTRA_TIME) && clock.minute >= 89)
+        }
+    }
+
+    private fun triggerScoreboardSyncNow() {
+        val tracked = trackedScoreboardMatches()
+        if (tracked.isEmpty()) {
+            scheduleNextScoreboardSync()
+            return
+        }
+        val interactive = isScreenInteractive()
+        val nowCheck = System.currentTimeMillis()
+        if (!interactive && !isNearHalfOrFullTimeForScreenOff(nowCheck)) {
+            scheduleNextScoreboardSync(nowCheck)
+            return
+        }
+
+        scoreboardSyncJob?.cancel()
+        scoreboardSyncJob = serviceScope.launch(Dispatchers.IO) {
+            val highlightDurationMs = AppPreferences.goalHighlightSeconds.value * 1000L
+            var anyChanged = false
+            var anyCritical = false
+            val fetchedAt = System.currentTimeMillis()
+
+            val updates = coroutineScope {
+                tracked.map { match ->
+                    async {
+                        val candidate = LiveScoreboardClient.fetchMatchStatusByEvent(
+                            context = applicationContext,
+                            leagueSlug = match.scoreboardLeagueSlug!!,
+                            eventId = match.scoreboardEventId!!
+                        )
+                        match.id to candidate
+                    }
+                }.awaitAll()
+            }
+
+            for ((matchId, candidate) in updates) {
+                if (candidate == null) continue
+                if (!candidate.competitionLogoUrl.isNullOrBlank()) {
+                    CompetitionLogoRepository.getOrFetchLogo(
+                        context = applicationContext,
+                        leagueSlug = candidate.leagueCode,
+                        competitionName = candidate.competitionName,
+                        preferredLogoUrl = candidate.competitionLogoUrl
+                    )
+                }
+                val res = MatchStateRepository.applyScoreboardSyncUpdate(
+                    matchId = matchId,
+                    candidate = candidate,
+                    goalHighlightDurationMs = highlightDurationMs,
+                    nowMs = fetchedAt
+                )
+                if (res != null && res.changed) {
+                    anyChanged = true
+                    if (res.isCriticalEvent || res.goalHighlightTriggered) {
+                        anyCritical = true
+                    }
+                }
+            }
+
+            if (anyChanged) {
+                val postTs = System.currentTimeMillis()
+                val active = MatchStateRepository.getActiveMatch()
+                val totalCount = MatchStateRepository.getSnapshotMatches().size
+                if (active != null) {
+                    notifier.notifyIfChanged(
+                        match = active,
+                        totalMatchCount = totalCount,
+                        enableFloat = false,
+                        isKeyEvent = anyCritical || active.activeAlertAt(postTs) != null,
+                        allowNetworkFetch = false,
+                        force = anyCritical || active.activeAlertAt(postTs) != null,
+                        nowMs = postTs
+                    )
+                }
+                handler.post {
+                    MatchStateRepository.getActiveMatch()?.let { act ->
+                        scheduleHighlightResetIfNeeded(act, System.currentTimeMillis())
+                    }
+                    scheduleNextMinuteTick()
+                    scheduleNextCleanup(System.currentTimeMillis())
+                    scheduleNextScoreboardSync(System.currentTimeMillis())
+                }
+            } else {
+                handler.post { scheduleNextScoreboardSync(System.currentTimeMillis()) }
+            }
+        }
+    }
+
+    private fun scheduleNextScoreboardSync(nowMs: Long = System.currentTimeMillis()) {
+        handler.removeCallbacks(scoreboardSyncRunnable)
+        cancelScoreboardAlarm()
+
+        // Match aggiunti solo via Diretta (scoreboardEventId == null) -> zero polling di rete
+        if (!hasTrackedScoreboardMatches()) return
+
+        if (isScreenInteractive()) {
+            handler.postDelayed(scoreboardSyncRunnable, SCOREBOARD_SCREEN_ON_INTERVAL_MS)
+        } else if (isNearHalfOrFullTimeForScreenOff(nowMs)) {
+            handler.postDelayed(scoreboardSyncRunnable, SCOREBOARD_CRITICAL_SCREEN_OFF_INTERVAL_MS)
+            val triggerElapsedMs = SystemClock.elapsedRealtime() + SCOREBOARD_CRITICAL_SCREEN_OFF_INTERVAL_MS
+            runCatching {
+                alarmManager?.setAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    triggerElapsedMs,
+                    buildScoreboardAlarmIntent()
+                )
+            }
+        }
+    }
+
+    private fun buildScoreboardAlarmIntent(): PendingIntent {
+        val intent = Intent(this, MatchIslandForegroundService::class.java).apply {
+            action = ACTION_SYNC_SCOREBOARD
+        }
+        return PendingIntent.getForegroundService(
+            this,
+            SCOREBOARD_ALARM_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun cancelScoreboardAlarm() {
+        val intent = Intent(this, MatchIslandForegroundService::class.java).apply {
+            action = ACTION_SYNC_SCOREBOARD
+        }
+        val existing = PendingIntent.getForegroundService(
+            this,
+            SCOREBOARD_ALARM_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (existing != null) {
+            runCatching { alarmManager?.cancel(existing) }
+            runCatching { existing.cancel() }
+        }
     }
 }

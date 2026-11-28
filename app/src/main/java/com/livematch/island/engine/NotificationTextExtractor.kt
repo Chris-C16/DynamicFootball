@@ -4,6 +4,29 @@ import android.app.Notification
 import android.os.Bundle
 import java.text.Normalizer
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+class RecentLineDeduplicator(private val windowMs: Long = 15_000L) {
+    private val seen = ConcurrentHashMap<String, Long>()
+
+    fun shouldProcessAndMark(key: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val norm = NotificationTextExtractor.normalizeForKeywordFilter(key)
+        if (norm.isBlank()) return false
+        if (seen.size > 256) {
+            seen.entries.removeAll { (_, ts) -> (nowMs - ts) > windowMs * 4L }
+        }
+        val prev = seen[norm]
+        if (prev != null && (nowMs - prev) < windowMs) {
+            return false
+        }
+        seen[norm] = nowMs
+        return true
+    }
+
+    fun clear() {
+        seen.clear()
+    }
+}
 
 data class ExtractedNotificationText(
     val title: String,
@@ -46,10 +69,12 @@ object NotificationTextExtractor {
     fun shouldIgnoreNotification(
         notificationFlags: Int,
         packageName: String,
-        ownPackageName: String
+        ownPackageName: String,
+        hasTextLines: Boolean = false
     ): Boolean {
         if (packageName.isBlank() || packageName == ownPackageName) return true
-        return (notificationFlags and Notification.FLAG_GROUP_SUMMARY) != 0
+        val isGroupSummary = (notificationFlags and Notification.FLAG_GROUP_SUMMARY) != 0
+        return isGroupSummary && !hasTextLines
     }
 
     fun extractFromNotification(notification: Notification): ExtractedNotificationText {
