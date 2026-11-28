@@ -59,10 +59,15 @@ object DirettaNotificationParser {
     private val unclosedTrailingBracketRegex = Regex("""\[[^\]]*$""")
 
     private val addedMinuteRegex = Regex(
-        """\b(\d{1,3})\s*(?:['’′]\s*\+\s*|\+\s*)(\d{1,2})\s*['’′]?\b"""
+        """\b(\d{1,3})\s*(?:['’′]\s*\+\s*|\+\s*)(\d{1,2})(?:\s*['’′]|\s*min\.?\b)?""",
+        RegexOption.IGNORE_CASE
     )
     private val regularMinuteRegex = Regex(
-        """\b(\d{1,3})\s*(?:['’′]|min\b)""",
+        """\b(\d{1,3})(?:\+(\d{1,2}))?\s*(?:['’′]|min\.?\b)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val prefixMinRegex = Regex(
+        """\bmin\.?\s*(\d{1,3})\b""",
         RegexOption.IGNORE_CASE
     )
     private val formatASingleLineRegex = Regex(
@@ -168,7 +173,8 @@ object DirettaNotificationParser {
                     if (firstIgnoreReason == null && reason != null) {
                         firstIgnoreReason = reason
                     }
-                    lineOutcomes.add("L${idx + 1} [${reason ?: "IGNORATA"}]: $line")
+                    val detailReason = classifyDiscardDetail(line, reason)
+                    lineOutcomes.add("L${idx + 1} [$detailReason]: $line")
                 }
             }
 
@@ -228,6 +234,16 @@ object DirettaNotificationParser {
         val normalized = NotificationTextExtractor.normalizeForKeywordFilter(rawText)
         return preMatchOrLineupRegex.containsMatchIn(rawText) ||
             preMatchOrLineupRegex.containsMatchIn(normalized)
+    }
+
+    internal fun classifyDiscardDetail(rawText: String, parserReason: String?): String {
+        val lower = NotificationTextExtractor.normalizeForKeywordFilter(rawText)
+        return when {
+            Regex("""\b(?:formazion[ei]|sono\s+disponibili|line[\s-]?ups?|starting\s+xi|in\s+panchina|non\s+convocat)\b""", RegexOption.IGNORE_CASE).containsMatchIn(lower) -> "Formazione"
+            ratingOrAwardRegex.containsMatchIn(lower) -> "Voto"
+            parserReason == IGNORE_REASON_PREMATCH_OR_RATING || containsBlockedLineupOrPromo(rawText) -> "Pre-partita / Formazione / Voto"
+            else -> "Formato non riconosciuto"
+        }
     }
 
     fun parseSingleSegment(
@@ -493,11 +509,7 @@ object DirettaNotificationParser {
             allText = allText
         )
 
-        val detailSourceBody = if (extraction.trailingDetail.isNotBlank() && b.isBlank()) {
-            extraction.trailingDetail
-        } else {
-            b
-        }
+        val detailSourceBody = extraction.trailingDetail.ifBlank { b }
         val detail = extractScorerOrDetail(
             eventType = eventType,
             eventSide = eventSide,
@@ -736,6 +748,13 @@ object DirettaNotificationParser {
         }
         for (regMatch in regularMinuteRegex.findAll(text)) {
             val min = regMatch.groupValues[1].toIntOrNull()
+            val added = regMatch.groupValues[2].toIntOrNull() ?: 0
+            if (min != null && min in 1..130) {
+                return min to added
+            }
+        }
+        prefixMinRegex.find(text)?.let { pref ->
+            val min = pref.groupValues[1].toIntOrNull()
             if (min != null && min in 1..130) {
                 return min to 0
             }
@@ -842,9 +861,9 @@ object DirettaNotificationParser {
         if (cleaned.isNotBlank()) {
             cleaned = cleaned.replace(homeTeam, "", ignoreCase = true)
             cleaned = cleaned.replace(awayTeam, "", ignoreCase = true)
+            cleaned = cleaned.replace(standaloneScoreRegex, "")
             cleaned = cleaned.replace(closedBracketAnnotationRegex, "")
             cleaned = cleaned.replace(unclosedTrailingBracketRegex, "")
-            cleaned = cleaned.replace(standaloneScoreRegex, "")
             cleaned = cleaned.replace(addedMinuteRegex, "")
             cleaned = cleaned.replace(regularMinuteRegex, "")
             cleaned = cleaned.replace(ratingOrAwardRegex, "")

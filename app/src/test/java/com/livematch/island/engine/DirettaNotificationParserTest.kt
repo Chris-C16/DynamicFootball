@@ -636,7 +636,7 @@ class DirettaNotificationParserTest {
         assertEquals(3, frosinone.homeScore)
         assertEquals(0, frosinone.awayScore)
         assertTrue(report.lineOutcomes.size == 3)
-        assertTrue(report.lineOutcomes[1].contains(DirettaNotificationParser.IGNORE_REASON_PREMATCH_OR_RATING))
+        assertTrue(report.lineOutcomes[1].contains("Formazione"))
 
         // Group 2: instant goal with minute and scorer + blocked lineup line
         val group2 = DirettaNotificationParser.parseNotificationWithReport(
@@ -656,5 +656,27 @@ class DirettaNotificationParserTest {
         assertEquals(EventSide.HOME, guidonia.eventSide)
         assertEquals(MatchEventType.GOAL, guidonia.eventType)
         assertTrue(guidonia.scorerOrDetail.contains("Marcatore"))
+        assertTrue(group2.lineOutcomes[1].contains("Formazione"))
+    }
+
+    @Test
+    fun `parses 54 minute without truncating to 5 and leaves un-timed goal minute null`() {
+        val noMinuteGoal = DirettaNotificationParser.parseNotification(
+            title = "Diretta",
+            text = "Inter - Genoa ⚽ Gol! [1] - 0"
+        )
+        assertEquals(1, noMinuteGoal.size)
+        assertEquals(null, noMinuteGoal.first().minute)
+        assertEquals(EventSide.HOME, noMinuteGoal.first().eventSide)
+        assertEquals(MatchEventType.GOAL, noMinuteGoal.first().eventType)
+
+        val twoDigitMinuteGoal = DirettaNotificationParser.parseNotification(
+            title = "Diretta",
+            text = "Inter - Genoa ⚽ 54' Gol! [1] - 0 Lautaro Martinez"
+        )
+        assertEquals(1, twoDigitMinuteGoal.size)
+        assertEquals(54, twoDigitMinuteGoal.first().minute)
+        assertEquals(MatchPeriod.SECOND_HALF, twoDigitMinuteGoal.first().period)
+        assertEquals("Lautaro Martinez", twoDigitMinuteGoal.first().scorerOrDetail)
     }
 }

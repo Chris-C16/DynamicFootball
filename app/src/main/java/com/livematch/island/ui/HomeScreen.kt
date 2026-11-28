@@ -69,6 +69,7 @@ import com.livematch.island.crests.CompetitionLogoRepository
 import com.livematch.island.crests.EspnLiveMatchCandidate
 import com.livematch.island.crests.LeagueStandingsRepository
 import com.livematch.island.crests.LiveScoreboardClient
+import com.livematch.island.crests.MatchAutoEnricher
 import com.livematch.island.crests.TeamCrestRepository
 import com.livematch.island.engine.ClockDisplay
 import com.livematch.island.engine.DirettaListenerService
@@ -111,12 +112,16 @@ fun HomeScreen(
         (shaderStatus != "AGSL Vogel16 OK" && shaderStatus != "AGSL non inizializzato")
 
     var showSettingsSheet by remember { mutableStateOf(false) }
-    var showMyTeamsSheet by remember { mutableStateOf(false) }
     var liveEspnCandidates by remember { mutableStateOf<List<EspnLiveMatchCandidate>?>(null) }
     var isLoadingLiveEspn by remember { mutableStateOf(false) }
     var liveEspnError by remember { mutableStateOf<String?>(null) }
 
+    LaunchedEffect(Unit) {
+        DirettaListenerService.rescanActiveNotifications(context)
+    }
+
     fun triggerOnDemandLiveSearch() {
+        DirettaListenerService.rescanActiveNotifications(context)
         if (isLoadingLiveEspn) return
         isLoadingLiveEspn = true
         liveEspnError = null
@@ -273,7 +278,6 @@ fun HomeScreen(
     var menuBtnBounds by remember { mutableStateOf(Rect.Zero) }
     var pillPreviewBounds by remember { mutableStateOf(Rect.Zero) }
     var heroCardBounds by remember { mutableStateOf(Rect.Zero) }
-    var myTeamsBounds by remember { mutableStateOf(Rect.Zero) }
     var simPanelBounds by remember { mutableStateOf(Rect.Zero) }
 
     val menuInteraction = remember { MutableInteractionSource() }
@@ -284,8 +288,8 @@ fun HomeScreen(
         shape1 = if (menuBtnBounds.isEmpty) GlassShapeSpec() else GlassShapeSpec(menuBtnBounds.translate(-rootTopLeft.x, -rootTopLeft.y), with(density) { 24.dp.toPx() }, if (menuPressed) 1.5f else 1.0f),
         shape2 = if (pillPreviewBounds.isEmpty) GlassShapeSpec() else GlassShapeSpec(pillPreviewBounds.translate(-rootTopLeft.x, -rootTopLeft.y), with(density) { 28.dp.toPx() }, 1.25f),
         shape3 = if (heroCardBounds.isEmpty) GlassShapeSpec() else GlassShapeSpec(heroCardBounds.translate(-rootTopLeft.x, -rootTopLeft.y), with(density) { 28.dp.toPx() }, 1.0f),
-        shape4 = if (myTeamsBounds.isEmpty) GlassShapeSpec() else GlassShapeSpec(myTeamsBounds.translate(-rootTopLeft.x, -rootTopLeft.y), with(density) { 26.dp.toPx() }, 1.0f),
-        shape5 = if (simPanelBounds.isEmpty) GlassShapeSpec() else GlassShapeSpec(simPanelBounds.translate(-rootTopLeft.x, -rootTopLeft.y), with(density) { 26.dp.toPx() }, 1.0f),
+        shape4 = if (simPanelBounds.isEmpty) GlassShapeSpec() else GlassShapeSpec(simPanelBounds.translate(-rootTopLeft.x, -rootTopLeft.y), with(density) { 26.dp.toPx() }, 1.0f),
+        shape5 = GlassShapeSpec(),
         densityPx = density.density
     )
 
@@ -468,6 +472,7 @@ fun HomeScreen(
             // Aggancio on-demand Partite Live Ora (ESPN Scoreboard - zero polling in background)
             LiveEspnFinderCard(
                 candidates = liveEspnCandidates,
+                attachedMatches = matches,
                 isLoading = isLoadingLiveEspn,
                 errorMessage = liveEspnError,
                 shaderFailed = shaderFailed,
@@ -478,16 +483,6 @@ fun HomeScreen(
                     liveEspnCandidates = null
                     liveEspnError = null
                 }
-            )
-
-            Spacer(Modifier.height(14.dp))
-
-            // Sezione "Le mie Squadre"
-            MyTeamsSummaryCard(
-                font = font,
-                shaderFailed = shaderFailed,
-                onBounds = { myTeamsBounds = it },
-                onOpenManageSheet = { showMyTeamsSheet = true }
             )
 
             Spacer(Modifier.height(14.dp))
@@ -507,18 +502,7 @@ fun HomeScreen(
     if (showSettingsSheet) {
         SettingsDiagnosticsSheet(
             font = font,
-            onOpenMyTeams = {
-                showSettingsSheet = false
-                showMyTeamsSheet = true
-            },
             onDismiss = { showSettingsSheet = false }
-        )
-    }
-
-    if (showMyTeamsSheet) {
-        MyTeamsBottomSheet(
-            font = font,
-            onDismiss = { showMyTeamsSheet = false }
         )
     }
 }
@@ -1030,6 +1014,7 @@ private fun CompetitionLogoImage(
 @Composable
 private fun LiveEspnFinderCard(
     candidates: List<EspnLiveMatchCandidate>?,
+    attachedMatches: List<LiveMatch>,
     isLoading: Boolean,
     errorMessage: String?,
     shaderFailed: Boolean,
@@ -1206,16 +1191,32 @@ private fun LiveEspnFinderCard(
                             )
                         }
                         val scorersSummary = c.events.joinToString(" • ") { ev ->
-                            val icon = if (ev.isRedCard) "🟥" else "⚽"
+                            val icon = when {
+                                ev.isRedCard -> "🟥"
+                                ev.isYellowCard -> "🟨"
+                                else -> "⚽"
+                            }
                             "$icon ${ev.minuteDisplay} ${ev.description}"
+                        }
+                        val isInPill = attachedMatches.any { m ->
+                            m.scoreboardEventId == c.espnEventId ||
+                                (MatchAutoEnricher.teamsMatchFuzzy(m.homeTeam, c.homeTeam) &&
+                                    MatchAutoEnricher.teamsMatchFuzzy(m.awayTeam, c.awayTeam))
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(Color.White.copy(alpha = 0.06f))
-                                .border(0.8.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(16.dp))
+                                .background(
+                                    if (isInPill) Color(0xFF22C55E).copy(alpha = 0.14f)
+                                    else Color.White.copy(alpha = 0.06f)
+                                )
+                                .border(
+                                    0.9.dp,
+                                    if (isInPill) Color(0xFF4ADE80).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.16f),
+                                    RoundedCornerShape(16.dp)
+                                )
                                 .clickable { onSelectCandidate(c) }
                                 .padding(horizontal = 12.dp, vertical = 10.dp)
                         ) {
@@ -1264,13 +1265,27 @@ private fun LiveEspnFinderCard(
                                     color = Color(0xFF4ADE80)
                                 )
                                 Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = "Aggancia",
-                                    fontFamily = font,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 10.5.sp,
-                                    color = Color(0xFF93C5FD)
-                                )
+                                if (isInPill) {
+                                    Text(
+                                        text = "In Pillola ✓",
+                                        fontFamily = font,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.5.sp,
+                                        color = Color(0xFF86EFAC),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(Color(0xFF16A34A).copy(alpha = 0.28f))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                } else {
+                                    Text(
+                                        text = "Aggancia",
+                                        fontFamily = font,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.5.sp,
+                                        color = Color(0xFF93C5FD)
+                                    )
+                                }
                             }
                         }
                     }

@@ -295,47 +295,50 @@
         android:progress="1"
         android:progressDrawable="@drawable/progress_island_match" />
 
-    <!-- Sezione inferiore compatta: 2 colonne marcatori/rossi sotto le squadre oppure evento neutro centrato -->
+    <!-- Sezione inferiore compatta: 2 colonne eventi sotto le squadre (1 riga per evento via \n) oppure evento neutro centrato -->
     <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="30dp"
-        android:layout_marginTop="6dp">
+        android:layout_height="wrap_content"
+        android:minHeight="24dp"
+        android:layout_marginTop="5dp">
 
         <LinearLayout
             android:id="@+id/ll_team_highlights"
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:gravity="center_vertical"
+            android:layout_height="wrap_content"
+            android:gravity="top"
             android:orientation="horizontal"
             android:visibility="gone">
 
             <TextView
-                android:id="@+id/tv_home_highlights"
+                android:id="@+id/tv_home_events"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:ellipsize="end"
                 android:fontFamily="sans-serif-medium"
-                android:gravity="start|center_vertical"
-                android:lineSpacingExtra="1dp"
-                android:maxLines="2"
+                android:gravity="start|top"
+                android:lineSpacingMultiplier="1.06"
+                android:maxLines="4"
                 android:paddingEnd="6dp"
+                android:singleLine="false"
                 android:textColor="#FFE2E8F0"
-                android:textSize="10sp" />
+                android:textSize="10.5sp" />
 
             <TextView
-                android:id="@+id/tv_away_highlights"
+                android:id="@+id/tv_away_events"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:ellipsize="end"
                 android:fontFamily="sans-serif-medium"
-                android:gravity="end|center_vertical"
-                android:lineSpacingExtra="1dp"
-                android:maxLines="2"
+                android:gravity="end|top"
+                android:lineSpacingMultiplier="1.06"
+                android:maxLines="4"
                 android:paddingStart="6dp"
+                android:singleLine="false"
                 android:textColor="#FFE2E8F0"
-                android:textSize="10sp" />
+                android:textSize="10.5sp" />
         </LinearLayout>
 
         <LinearLayout

@@ -76,7 +76,6 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsDiagnosticsSheet(
     font: FontFamily,
-    onOpenMyTeams: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -353,17 +352,6 @@ fun SettingsDiagnosticsSheet(
                         AppPreferences.setShaderSafeMode(context, false)
                     }
                 }
-            )
-
-            Spacer(Modifier.height(20.dp))
-            SectionTitle("LE MIE SQUADRE & FILTRO", font)
-            Spacer(Modifier.height(8.dp))
-            SheetDiagnosticRow(
-                label = "Squadre preferite (${AppPreferences.favoriteTeams.collectAsState().value.size})",
-                status = if (AppPreferences.onlyFavoriteTeamsFilter.collectAsState().value) "Solo preferite" else "Tutte da Diretta",
-                ok = true,
-                font = font,
-                onClick = onOpenMyTeams
             )
 
             Spacer(Modifier.height(20.dp))

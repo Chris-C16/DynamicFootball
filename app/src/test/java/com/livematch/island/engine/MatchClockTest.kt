@@ -99,6 +99,27 @@ class MatchClockTest {
     }
 
     @Test
+    fun `displays LIVE when match enters without explicit minute and never falls back to 1`() {
+        val t0 = 5_000_000L
+        val unknownMinute = LiveMatch(
+            id = "inter__vs__genoa",
+            homeTeam = "Inter",
+            awayTeam = "Genoa",
+            homeCode = "INT",
+            awayCode = "GEN",
+            homeScore = 1,
+            awayScore = 0,
+            period = MatchPeriod.FIRST_HALF,
+            anchorMinute = 0,
+            anchorAddedMinute = 0,
+            anchorTimestampMs = t0,
+            hasExplicitMinute = false
+        )
+        assertEquals("LIVE", MatchClock.computeDisplay(unknownMinute, t0).label)
+        assertEquals("LIVE", MatchClock.computeDisplay(unknownMinute, t0 + 5 * 60_000L).label)
+    }
+
+    @Test
     fun `never displays 91 in second half regular stoppage time and formats 90+X cleanly`() {
         val t0 = 5_000_000L
         val m91 = baseMatch(MatchPeriod.SECOND_HALF, anchorMinute = 91, addedMinute = 0, anchorTimestampMs = t0)

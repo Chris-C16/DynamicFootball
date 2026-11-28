@@ -171,18 +171,17 @@ class MatchStateRepositoryTest {
     }
 
     @Test
-    fun `prioritizes favorite team match automatically and advances simulator clock`() {
+    fun `promotes newly arrived live match and advances simulator clock cleanly`() {
         val t0 = 7_000_000L
-        val favSet = setOf("ac_milan")
-        val other = DirettaNotificationParser.parseNotification("Arsenal 1 - 0 Chelsea", "15' Gol!").first()
-        val favMatch = DirettaNotificationParser.parseNotification("Inter 0 - 1 Milan", "22' Gol! Leao").first()
+        val first = DirettaNotificationParser.parseNotification("Arsenal 1 - 0 Chelsea", "15' Gol!").first()
+        val second = DirettaNotificationParser.parseNotification("Inter 0 - 1 Milan", "22' Gol! Leao").first()
 
-        MatchStateRepository.ingestParsedUpdate(other, nowMs = t0, favoriteTeamSlugs = favSet)
-        val favIngest = MatchStateRepository.ingestParsedUpdate(favMatch, nowMs = t0 + 2000L, favoriteTeamSlugs = favSet)
+        MatchStateRepository.ingestParsedUpdate(first, nowMs = t0)
+        val secondIngest = MatchStateRepository.ingestParsedUpdate(second, nowMs = t0 + 2000L)
 
-        assertEquals(favIngest.match.id, MatchStateRepository.getActiveMatch()?.id)
+        assertEquals(secondIngest.match.id, MatchStateRepository.getActiveMatch()?.id)
 
-        val advanced = MatchStateRepository.advanceMatchClockForSimulation(favIngest.match.id, 5, nowMs = t0 + 3000L)
+        val advanced = MatchStateRepository.advanceMatchClockForSimulation(secondIngest.match.id, 5, nowMs = t0 + 3000L)
         assertEquals(27, advanced?.anchorMinute)
     }
 
@@ -551,5 +550,39 @@ class MatchStateRepositoryTest {
         assertEquals(1, polled.awayScore)
         assertEquals("FT", polled.activeAlertAt(t0 + 121_000L)?.label)
         assertNotNull(polled.finishedAtMs)
+    }
+
+    @Test
+    fun `un-timed goal starts at LIVE never 1 then 50 enriched notification updates goal in-place without duplicate`() {
+        val t0 = 18_000_000L
+        val push1 = DirettaNotificationParser.parseNotification(
+            title = "Diretta",
+            text = "Inter - Genoa ⚽ Gol! [1] - 0"
+        ).first()
+        val res1 = MatchStateRepository.ingestParsedUpdate(push1, nowMs = t0)
+        assertTrue(res1.changed)
+        assertTrue(res1.goalHighlightTriggered)
+        assertEquals(0, res1.match.anchorMinute)
+        assertFalse(res1.match.hasExplicitMinute)
+        assertEquals("LIVE", MatchClock.computeDisplay(res1.match, t0).label)
+        assertEquals("LIVE", MatchClock.computeDisplay(res1.match, t0 + 10_000L).label)
+        assertEquals(1, res1.match.timeline.size)
+
+        val push2 = DirettaNotificationParser.parseNotification(
+            title = "Diretta",
+            text = "Inter - Genoa ⚽ 50' Gol! [1] - 0 Lautaro Martinez",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).first()
+        val res2 = MatchStateRepository.ingestParsedUpdate(push2, nowMs = t0 + 25_000L)
+        assertTrue(res2.changed)
+        assertTrue(res2.isEnrichmentOnly)
+        assertFalse(res2.goalHighlightTriggered)
+        assertEquals(50, res2.match.anchorMinute)
+        assertTrue(res2.match.hasExplicitMinute)
+        assertEquals(MatchPeriod.SECOND_HALF, res2.match.period)
+        assertEquals("50'", MatchClock.computeDisplay(res2.match, t0 + 25_000L).label)
+        assertEquals(1, res2.match.timeline.size)
+        assertEquals("50'", res2.match.timeline.first().minuteDisplay)
+        assertEquals("Lautaro Martinez", res2.match.timeline.first().description)
     }
 }

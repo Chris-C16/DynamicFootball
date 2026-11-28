@@ -18,6 +18,7 @@ import androidx.core.content.ContextCompat
 import com.livematch.island.AppPreferences
 import com.livematch.island.crests.CompetitionLogoRepository
 import com.livematch.island.crests.LiveScoreboardClient
+import com.livematch.island.crests.MatchAutoEnricher
 import com.livematch.island.crests.TeamCrestRepository
 import com.livematch.island.engine.MatchClock
 import com.livematch.island.engine.MatchStateRepository
@@ -354,9 +355,10 @@ class MatchIslandForegroundService : Service() {
             val compLogoUrl = refreshedActive.competitionLogoUrl
             val compLogoReady = compLogoUrl.isNullOrBlank() ||
                 CompetitionLogoRepository.getCachedLogoInstant(applicationContext, refreshedActive.scoreboardLeagueSlug, refreshedActive.competitionName) != null
+            val needsEspnAutoEnrich = !refreshedActive.isDemo && refreshedActive.scoreboardEventId.isNullOrBlank()
             val homeReady = TeamCrestRepository.isCrestResolvedOrNegativeCached(applicationContext, refreshedActive.homeTeam)
             val awayReady = TeamCrestRepository.isCrestResolvedOrNegativeCached(applicationContext, refreshedActive.awayTeam)
-            if (!homeReady || !awayReady || !compLogoReady) {
+            if (needsEspnAutoEnrich || !homeReady || !awayReady || !compLogoReady) {
                 val targetMatchId = refreshedActive.id
                 val targetHomeTeam = refreshedActive.homeTeam
                 val targetAwayTeam = refreshedActive.awayTeam
@@ -364,18 +366,35 @@ class MatchIslandForegroundService : Service() {
                 val targetCompName = refreshedActive.competitionName
                 crestFetchJob?.cancel()
                 crestFetchJob = serviceScope.launch(Dispatchers.IO) {
-                    val (hc, ac, compBmp) = coroutineScope {
-                        val hDef = async { TeamCrestRepository.getOrFetchCrest(applicationContext, targetHomeTeam) }
-                        val aDef = async { TeamCrestRepository.getOrFetchCrest(applicationContext, targetAwayTeam) }
-                        val cDef = async { CompetitionLogoRepository.getOrFetchLogo(applicationContext, targetSlug, targetCompName, compLogoUrl) }
-                        Triple(hDef.await(), aDef.await(), cDef.await())
+                    val espnEnriched = if (needsEspnAutoEnrich) {
+                        MatchAutoEnricher.enrichLiveMatchIfNeeded(
+                            context = applicationContext,
+                            matchId = targetMatchId,
+                            homeTeam = targetHomeTeam,
+                            awayTeam = targetAwayTeam,
+                            force = false
+                        )
+                    } else {
+                        false
                     }
-                    MatchStateRepository.updateTeamCrestColors(
-                        matchId = targetMatchId,
-                        homeColorHex = hc.dominantColorHex,
-                        awayColorHex = ac.dominantColorHex
-                    )
-                    if (!hc.isFallbackShield || !ac.isFallbackShield || compBmp != null) {
+                    var localAssetLoaded = espnEnriched
+                    if (!espnEnriched) {
+                        val (hc, ac, compBmp) = coroutineScope {
+                            val hDef = async { TeamCrestRepository.getOrFetchCrest(applicationContext, targetHomeTeam) }
+                            val aDef = async { TeamCrestRepository.getOrFetchCrest(applicationContext, targetAwayTeam) }
+                            val cDef = async { CompetitionLogoRepository.getOrFetchLogo(applicationContext, targetSlug, targetCompName, compLogoUrl) }
+                            Triple(hDef.await(), aDef.await(), cDef.await())
+                        }
+                        MatchStateRepository.updateTeamCrestColors(
+                            matchId = targetMatchId,
+                            homeColorHex = hc.dominantColorHex,
+                            awayColorHex = ac.dominantColorHex
+                        )
+                        if (!hc.isFallbackShield || !ac.isFallbackShield || compBmp != null) {
+                            localAssetLoaded = true
+                        }
+                    }
+                    if (localAssetLoaded) {
                         val nowPost = System.currentTimeMillis()
                         MatchStateRepository.expireAlertsIfNeeded(nowPost)
                         val currentActive = MatchStateRepository.getActiveMatch()
@@ -390,6 +409,9 @@ class MatchIslandForegroundService : Service() {
                                 force = true,
                                 nowMs = nowPost
                             )
+                            handler.post {
+                                scheduleScoreboardPollIfNeeded(currentActive, System.currentTimeMillis())
+                            }
                         }
                     }
                 }

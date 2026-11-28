@@ -423,8 +423,8 @@ class MatchIslandNotifier(context: Context) {
             if (highlights.hasAnyHighlights) {
                 setViewVisibility(R.id.ll_team_highlights, View.VISIBLE)
                 setViewVisibility(R.id.ll_neutral_event, View.GONE)
-                setTextViewText(R.id.tv_home_highlights, highlights.homeText)
-                setTextViewText(R.id.tv_away_highlights, highlights.awayText)
+                setTextViewText(R.id.tv_home_events, highlights.homeText)
+                setTextViewText(R.id.tv_away_events, highlights.awayText)
             } else {
                 setViewVisibility(R.id.ll_team_highlights, View.GONE)
                 setViewVisibility(R.id.ll_neutral_event, View.VISIBLE)

@@ -19,6 +19,20 @@ object MatchClock {
     const val MAX_LOCAL_EXTRA_TIME_ADDED = 4
 
     fun computeDisplay(match: LiveMatch, nowMs: Long): ClockDisplay {
+        if (!match.hasExplicitMinute && match.anchorMinute <= 0 &&
+            (match.period == MatchPeriod.FIRST_HALF ||
+                match.period == MatchPeriod.SECOND_HALF ||
+                match.period == MatchPeriod.EXTRA_TIME)
+        ) {
+            return ClockDisplay(
+                minute = 0,
+                addedMinute = 0,
+                label = "LIVE",
+                progress = 15,
+                maxProgress = if (match.period == MatchPeriod.EXTRA_TIME) 120 else 90,
+                isTicking = true
+            )
+        }
         return when (match.period) {
             MatchPeriod.PRE_MATCH -> ClockDisplay(
                 minute = 0,
@@ -186,7 +200,20 @@ object MatchClock {
         }
     }
 
-    fun formatMinuteLabel(minute: Int, addedMinute: Int, period: MatchPeriod): String {
+    fun formatMinuteLabel(
+        minute: Int,
+        addedMinute: Int,
+        period: MatchPeriod,
+        hasExplicitMinute: Boolean = true
+    ): String {
+        if (!hasExplicitMinute && minute <= 0 &&
+            period != MatchPeriod.PRE_MATCH &&
+            period != MatchPeriod.HALF_TIME &&
+            period != MatchPeriod.PENALTIES &&
+            period != MatchPeriod.FULL_TIME
+        ) {
+            return "LIVE"
+        }
         return when (period) {
             MatchPeriod.PRE_MATCH -> "0'"
             MatchPeriod.HALF_TIME -> "HT"

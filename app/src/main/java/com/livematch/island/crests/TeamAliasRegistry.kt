@@ -93,6 +93,16 @@ object TeamAliasRegistry {
         "osasuna" to "Osasuna",
         "mallorca" to "Mallorca",
         "maiorca" to "Mallorca",
+        "rayo" to "Rayo Vallecano",
+        "rayo vallecano" to "Rayo Vallecano",
+        "espanyol" to "Espanyol",
+        "alaves" to "Alaves",
+        "las palmas" to "Las Palmas",
+        "leganes" to "Leganes",
+        "valladolid" to "Real Valladolid",
+        "guidonia" to "Guidonia Montecelio",
+        "guidonia montecelio" to "Guidonia Montecelio",
+        "campobasso" to "Campobasso",
 
         // Bundesliga / Germania
         "bayern" to "Bayern Munich",
@@ -175,5 +185,17 @@ object TeamAliasRegistry {
     fun canonicalMatchSlug(rawTeamName: String): String {
         val resolved = resolveSearchAlias(rawTeamName)
         return normalizeKey(resolved).replace(' ', '_')
+    }
+
+    fun normalizedTokens(rawTeamName: String): List<String> {
+        val resolved = resolveSearchAlias(rawTeamName)
+        val stopWords = setOf(
+            "fc", "cf", "ac", "as", "ss", "ssc", "us", "uc", "cd", "ud",
+            "rc", "rcd", "ca", "sc", "sv", "vfb", "vfl", "rb", "fk", "bk",
+            "calcio", "club", "de", "del", "la", "el"
+        )
+        return normalizeKey(resolved)
+            .split(' ')
+            .filter { it.isNotBlank() && it !in stopWords }
     }
 }

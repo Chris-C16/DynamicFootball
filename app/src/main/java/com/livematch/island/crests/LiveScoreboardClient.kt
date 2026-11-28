@@ -25,6 +25,16 @@ object LiveScoreboardClient {
     private const val CONNECT_TIMEOUT_MS = 2800
     private const val READ_TIMEOUT_MS = 3200
     private const val ALL_SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard"
+    private const val GLOBAL_SNAPSHOT_CACHE_MS = 15_000L
+
+    @Volatile
+    private var cachedGlobalAtMs: Long = 0L
+
+    @Volatile
+    private var cachedGlobalMatchesLive: List<EspnLiveMatchCandidate> = emptyList()
+
+    @Volatile
+    private var cachedGlobalMatchesAll: List<EspnLiveMatchCandidate> = emptyList()
 
     private val priorityFallbackLeagues = listOf(
         // Campionati & coppe italiane
@@ -74,12 +84,37 @@ object LiveScoreboardClient {
         SupportedLeague("fifa.friendly", "Amichevoli Internazionali", "#64748B", isKnockoutDefault = true, sortPriority = 34)
     )
 
+    suspend fun fetchGlobalScoreboardQuickPool(includeFinished: Boolean = true): List<EspnLiveMatchCandidate> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        if ((now - cachedGlobalAtMs) < GLOBAL_SNAPSHOT_CACHE_MS) {
+            val cached = if (includeFinished) cachedGlobalMatchesAll else cachedGlobalMatchesLive
+            if (cached.isNotEmpty()) return@withContext cached
+        }
+        val raw = httpGet(ALL_SCOREBOARD_URL) ?: return@withContext emptyList()
+        val liveOnly = LeagueStandingsRepository.parseLiveMatchesFromGlobalScoreboardJson(raw, includeFinished = false)
+        val withFinished = LeagueStandingsRepository.parseLiveMatchesFromGlobalScoreboardJson(raw, includeFinished = true)
+        cachedGlobalMatchesLive = liveOnly
+        cachedGlobalMatchesAll = withFinished
+        cachedGlobalAtMs = System.currentTimeMillis()
+        if (includeFinished) withFinished else liveOnly
+    }
+
+    suspend fun fetchPriorityFallbackPool(includeFinished: Boolean = true): List<EspnLiveMatchCandidate> = withContext(Dispatchers.IO) {
+        coroutineScope {
+            priorityFallbackLeagues.map { league ->
+                async {
+                    val raw = httpGet("https://site.api.espn.com/apis/site/v2/sports/soccer/${league.espnCode}/scoreboard")
+                    if (raw.isNullOrBlank()) emptyList()
+                    else LeagueStandingsRepository.parseLiveMatchesFromScoreboardJson(league, raw, includeFinished = includeFinished)
+                }
+            }.awaitAll().flatten()
+        }
+    }
+
     suspend fun fetchAllLiveMatches(): List<EspnLiveMatchCandidate> = withContext(Dispatchers.IO) {
         coroutineScope {
             val globalDeferred = async {
-                httpGet(ALL_SCOREBOARD_URL)?.let {
-                    LeagueStandingsRepository.parseLiveMatchesFromGlobalScoreboardJson(it, includeFinished = false)
-                }.orEmpty()
+                fetchGlobalScoreboardQuickPool(includeFinished = false)
             }
             val perLeagueDeferreds = priorityFallbackLeagues.map { league ->
                 async {

@@ -21,7 +21,8 @@ data class EspnLiveScorer(
     val minuteDisplay: String,
     val minuteSortValue: Int,
     val description: String,
-    val isRedCard: Boolean = false
+    val isRedCard: Boolean = false,
+    val isYellowCard: Boolean = false
 )
 
 data class EspnLiveMatchCandidate(
@@ -418,7 +419,8 @@ object LeagueStandingsRepository {
             val d = details.optJSONObject(i) ?: continue
             val isGoal = d.optBoolean("scoringPlay", false)
             val isRed = d.optBoolean("redCard", false)
-            if (!isGoal && !isRed) continue
+            val isYellow = !isRed && !isGoal && d.optBoolean("yellowCard", false)
+            if (!isGoal && !isRed && !isYellow) continue
 
             val teamId = d.optJSONObject("team")?.optString("id").orEmpty()
             val side = when (teamId) {
@@ -442,7 +444,13 @@ object LeagueStandingsRepository {
                 ?.ifBlank { athlete.optString("displayName") }
                 ?.trim()
                 .orEmpty()
-                .ifBlank { if (isRed) "Espulsione" else "Gol" }
+                .ifBlank {
+                    when {
+                        isRed -> "Espulsione"
+                        isYellow -> "Ammonito"
+                        else -> "Gol"
+                    }
+                }
             val tags = buildString {
                 if (isGoal && d.optBoolean("ownGoal", false)) append(" (Aut.)")
                 if (isGoal && d.optBoolean("penaltyKick", false)) append(" (Rig.)")
@@ -454,7 +462,8 @@ object LeagueStandingsRepository {
                     minuteDisplay = displayMin,
                     minuteSortValue = sortMin,
                     description = "$playerName$tags",
-                    isRedCard = isRed && !isGoal
+                    isRedCard = isRed && !isGoal,
+                    isYellowCard = isYellow
                 )
             )
         }
@@ -642,10 +651,12 @@ object LeagueStandingsRepository {
                     val notes = comp.optJSONArray("notes")
                     val noteHeadline = notes?.optJSONObject(0)?.optString("headline").orEmpty()
 
+                    val gamesPlayedMax = maxOf(hStanding?.gamesPlayed ?: 0, aStanding?.gamesPlayed ?: 0)
                     val matchdayLabel = when {
                         noteHeadline.isNotBlank() -> translateRoundLabel(noteHeadline)
                         roundText.isNotBlank() && !roundText.equals("Standard", true) -> translateRoundLabel(roundText)
                         weekNum != null -> "Giornata $weekNum"
+                        gamesPlayedMax > 0 -> "Giornata ${gamesPlayedMax + 1}"
                         else -> ""
                     }
 

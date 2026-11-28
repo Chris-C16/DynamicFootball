@@ -14,6 +14,7 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.livematch.island.AppPreferences
+import com.livematch.island.crests.MatchAutoEnricher
 import com.livematch.island.crests.TeamCrestRepository
 import com.livematch.island.island.MatchIslandForegroundService
 import com.livematch.island.model.RawNotificationLogEntry
@@ -41,6 +42,18 @@ class DirettaListenerService : NotificationListenerService() {
         private val companionHandler = Handler(Looper.getMainLooper())
 
         fun isRunning(): Boolean = instance != null && isServiceConnected.value
+
+        fun rescanActiveNotifications(context: Context? = null) {
+            val inst = instance
+            if (inst != null && isServiceConnected.value) {
+                inst.importActiveNotifications()
+                if (MatchStateRepository.getSnapshotMatches().isNotEmpty() && context != null) {
+                    MatchIslandForegroundService.syncNow(context, forceFloat = false, isCriticalEvent = false)
+                }
+            } else if (context != null) {
+                ensureConnected(context)
+            }
+        }
 
         fun isNotificationAccessGranted(context: Context): Boolean {
             val enabled = Settings.Secure.getString(
@@ -235,23 +248,24 @@ class DirettaListenerService : NotificationListenerService() {
             }
         }
 
-        val filteredUpdates = deduplicatedUpdates.filter { u ->
-            AppPreferences.matchesFavoriteFilter(u.homeTeam, u.awayTeam)
-        }
-
         val lineTrace = if (parseReport.lineOutcomes.isNotEmpty()) {
-            " | Lines=[${parseReport.lineOutcomes.joinToString(" ; ")}]"
+            " | Righe=[${parseReport.lineOutcomes.joinToString(" ; ")}]"
         } else {
             ""
         }
+        val primaryRaw = (listOf(extracted.title) + extracted.orderedPrimaryBodyCandidates())
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
         val outcomeSummary = when {
-            parsedUpdates.isEmpty() -> (parseReport.ignoreReason ?: "Ignorata (non riconosciuta come evento partita)") + lineTrace
-            deduplicatedUpdates.isEmpty() -> "Deduplicata (già elaborata negli ultimi 15s)$lineTrace"
-            filteredUpdates.isEmpty() -> "Filtrata (non presente in 'Le mie Squadre')$lineTrace"
-            else -> filteredUpdates.joinToString(" | ") { u ->
+            parsedUpdates.isEmpty() -> {
+                val detail = DirettaNotificationParser.classifyDiscardDetail(primaryRaw, parseReport.ignoreReason)
+                "Scartata ($detail)$lineTrace"
+            }
+            deduplicatedUpdates.isEmpty() -> "Duplicato 15s$lineTrace"
+            else -> deduplicatedUpdates.joinToString(" | ") { u ->
                 val minStr = u.minute?.let { m ->
                     if (u.addedMinute > 0) "$m+${u.addedMinute}'" else "$m'"
-                }.orEmpty()
+                } ?: if (u.period == com.livematch.island.model.MatchPeriod.HALF_TIME) "HT" else if (u.period == com.livematch.island.model.MatchPeriod.FULL_TIME) "FT" else "LIVE"
                 "${u.eventType.name} [${u.eventSide.name}] ${u.homeTeam} ${u.homeScore}-${u.awayScore} ${u.awayTeam} $minStr (${u.scorerOrDetail})"
             } + lineTrace
         }
@@ -267,14 +281,14 @@ class DirettaListenerService : NotificationListenerService() {
             )
         )
 
-        if (filteredUpdates.isEmpty()) return
+        if (deduplicatedUpdates.isEmpty()) return
 
         val highlightDurationMs = AppPreferences.goalHighlightSeconds.value * 1000L
         var anyChanged = false
         var anyCritical = false
         var anyAlertTriggered = false
 
-        for (update in filteredUpdates) {
+        for (update in deduplicatedUpdates) {
             val result = MatchStateRepository.ingestParsedUpdate(
                 parsed = update,
                 nowMs = nowMs,
@@ -287,31 +301,16 @@ class DirettaListenerService : NotificationListenerService() {
                 anyAlertTriggered = true
             }
 
-            if (!TeamCrestRepository.isCrestResolvedOrNegativeCached(applicationContext, update.homeTeam) ||
-                !TeamCrestRepository.isCrestResolvedOrNegativeCached(applicationContext, update.awayTeam)
-            ) {
+            if (result.match.scoreboardEventId.isNullOrBlank()) {
                 scope.launch(Dispatchers.IO) {
-                    val (homeCrest, awayCrest) = coroutineScope {
-                        val hDef = async {
-                            TeamCrestRepository.getOrFetchCrest(
-                                context = applicationContext,
-                                teamName = update.homeTeam
-                            )
-                        }
-                        val aDef = async {
-                            TeamCrestRepository.getOrFetchCrest(
-                                context = applicationContext,
-                                teamName = update.awayTeam
-                            )
-                        }
-                        hDef.await() to aDef.await()
-                    }
-                    MatchStateRepository.updateTeamCrestColors(
+                    val enriched = MatchAutoEnricher.enrichLiveMatchIfNeeded(
+                        context = applicationContext,
                         matchId = result.match.id,
-                        homeColorHex = homeCrest.dominantColorHex,
-                        awayColorHex = awayCrest.dominantColorHex
+                        homeTeam = result.match.homeTeam,
+                        awayTeam = result.match.awayTeam,
+                        force = false
                     )
-                    if (!homeCrest.isFallbackShield || !awayCrest.isFallbackShield) {
+                    if (enriched) {
                         MatchIslandForegroundService.syncNow(
                             context = applicationContext,
                             forceFloat = false,
