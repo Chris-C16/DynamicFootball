@@ -41,4 +41,14 @@ class TeamAliasRegistryTest {
         assertEquals("GDM", TeamAliasRegistry.resolveTeamCode("Guidonia Montecelio", espnAbbreviation = "gdm"))
         assertEquals("COM", TeamAliasRegistry.resolveTeamCode("Como", espnAbbreviation = "COM"))
     }
+
+    @Test
+    fun `normalizes Deportivo and Barcelona aliases for ESPN name matching and crest cache keys`() {
+        val deportivoSlug = TeamAliasRegistry.canonicalMatchSlug("Deportivo La Coruña")
+        assertEquals(deportivoSlug, TeamAliasRegistry.canonicalMatchSlug("A Coruña"))
+        assertEquals(deportivoSlug, TeamAliasRegistry.canonicalMatchSlug("A Coruna"))
+        assertEquals(deportivoSlug, TeamAliasRegistry.canonicalMatchSlug("Deportivo"))
+        assertEquals("Barcelona", TeamAliasRegistry.resolveSearchAlias("Barcelona"))
+        assertEquals("Barcelona", TeamAliasRegistry.resolveSearchAlias("Barcellona"))
+    }
 }

@@ -463,15 +463,31 @@ object MatchStateRepository {
                         isEnrichmentOnly = false
                     )
                 }
-                val backfilledMatch = existing.copy(timeline = updatedTimeline)
+                val yellowAlert = if (parsed.eventType == MatchEventType.YELLOW_CARD) {
+                    buildPillEventAlert(
+                        eventType = MatchEventType.YELLOW_CARD,
+                        side = parsed.eventSide,
+                        homeColorHex = existing.homeColorHex,
+                        awayColorHex = existing.awayColorHex,
+                        addedMinutes = 0,
+                        goalDurationMs = goalHighlightDurationMs,
+                        nowMs = nowMs
+                    )
+                } else {
+                    null
+                }
+                val backfilledMatch = existing.copy(
+                    timeline = updatedTimeline,
+                    activePillAlert = yellowAlert ?: existing.activePillAlert?.takeIf { it.isActive(nowMs) }
+                )
                 matchesMap[matchId] = backfilledMatch
                 emitAndPersistLocked()
                 return IngestResult(
                     match = backfilledMatch,
                     changed = true,
-                    isCriticalEvent = false,
+                    isCriticalEvent = yellowAlert != null,
                     goalHighlightTriggered = false,
-                    isEnrichmentOnly = true
+                    isEnrichmentOnly = yellowAlert == null
                 )
             }
 
@@ -841,14 +857,16 @@ object MatchStateRepository {
                 lastGoalSide = espnEventsNewestFirst.firstOrNull { it.type == MatchEventType.GOAL }?.side ?: existing?.lastGoalSide,
                 homeColorHex = homeColor,
                 awayColorHex = awayColor,
-                competitionName = candidate.competitionName,
-                matchdayOrRound = candidate.matchdayOrRound,
-                competitionAccentHex = candidate.competitionAccentHex,
-                competitionLogoUrl = candidate.competitionLogoUrl,
-                scoreboardLeagueSlug = candidate.leagueCode.takeIf { it.isNotBlank() },
-                scoreboardEventId = candidate.espnEventId.takeIf { it.isNotBlank() },
-                homeRank = candidate.homeRank,
-                awayRank = candidate.awayRank,
+                competitionName = candidate.competitionName.ifBlank { existing?.competitionName.orEmpty() },
+                matchdayOrRound = candidate.matchdayOrRound.ifBlank { existing?.matchdayOrRound.orEmpty() },
+                competitionAccentHex = candidate.competitionAccentHex.ifBlank {
+                    existing?.competitionAccentHex ?: "#38BDF8"
+                },
+                competitionLogoUrl = candidate.competitionLogoUrl ?: existing?.competitionLogoUrl,
+                scoreboardLeagueSlug = candidate.leagueCode.takeIf { it.isNotBlank() && it != "all" } ?: existing?.scoreboardLeagueSlug,
+                scoreboardEventId = candidate.espnEventId.takeIf { it.isNotBlank() } ?: existing?.scoreboardEventId,
+                homeRank = candidate.homeRank ?: existing?.homeRank,
+                awayRank = candidate.awayRank ?: existing?.awayRank,
                 isKnockout = candidate.isKnockout,
                 isDemo = false,
                 updatedAtMs = nowMs,
@@ -892,6 +910,10 @@ object MatchStateRepository {
             val newRedEvent = if (incomingRedCount > existingRedCount) {
                 mergedTimeline.firstOrNull { it.type == MatchEventType.RED_CARD || it.type == MatchEventType.DOUBLE_YELLOW }
             } else null
+            val newYellowEvent = mergedTimeline.firstOrNull { event ->
+                event.type == MatchEventType.YELLOW_CARD &&
+                    current.timeline.none { existingEvent -> existingEvent.id == event.id }
+            }
 
             val newAlert: PillEventAlert? = when {
                 candidate.period == MatchPeriod.FULL_TIME && current.period != MatchPeriod.FULL_TIME ->
@@ -899,6 +921,7 @@ object MatchStateRepository {
                 scoreIncreased -> buildPillEventAlert(MatchEventType.GOAL, goalSide, current.homeColorHex, current.awayColorHex, 0, goalHighlightDurationMs, nowMs)
                 scoreDecreased -> buildPillEventAlert(MatchEventType.VAR_DISALLOWED, EventSide.NEUTRAL, current.homeColorHex, current.awayColorHex, 0, goalHighlightDurationMs, nowMs)
                 newRedEvent != null -> buildPillEventAlert(MatchEventType.RED_CARD, newRedEvent.side, current.homeColorHex, current.awayColorHex, 0, goalHighlightDurationMs, nowMs)
+                newYellowEvent != null -> buildPillEventAlert(MatchEventType.YELLOW_CARD, newYellowEvent.side, current.homeColorHex, current.awayColorHex, 0, goalHighlightDurationMs, nowMs)
                 else -> current.activePillAlert?.takeIf { it.isActive(nowMs) }
             }
 
@@ -907,7 +930,11 @@ object MatchStateRepository {
                 current.anchorAddedMinute != candidate.addedMinute
             val scoreChanged = current.homeScore != candidate.homeScore || current.awayScore != candidate.awayScore
             val metaChanged = (candidate.competitionLogoUrl != null && candidate.competitionLogoUrl != current.competitionLogoUrl) ||
-                (candidate.matchdayOrRound.isNotBlank() && candidate.matchdayOrRound != current.matchdayOrRound)
+                (candidate.matchdayOrRound.isNotBlank() && candidate.matchdayOrRound != current.matchdayOrRound) ||
+                (candidate.competitionName.isNotBlank() && candidate.competitionName != current.competitionName) ||
+                (candidate.leagueCode.isNotBlank() && candidate.leagueCode != "all" && candidate.leagueCode != current.scoreboardLeagueSlug) ||
+                (candidate.homeRank != null && candidate.homeRank != current.homeRank) ||
+                (candidate.awayRank != null && candidate.awayRank != current.awayRank)
 
             if (!scoreChanged && !clockChanged && !metaChanged && newAlert == current.activePillAlert && mergedTimeline == current.timeline) {
                 return false
@@ -931,8 +958,9 @@ object MatchStateRepository {
                 competitionName = candidate.competitionName.ifBlank { current.competitionName },
                 matchdayOrRound = candidate.matchdayOrRound.ifBlank { current.matchdayOrRound },
                 competitionLogoUrl = candidate.competitionLogoUrl ?: current.competitionLogoUrl,
-                homeRank = if (candidate.isKnockout) null else (candidate.homeRank ?: current.homeRank),
-                awayRank = if (candidate.isKnockout) null else (candidate.awayRank ?: current.awayRank),
+                scoreboardLeagueSlug = candidate.leagueCode.takeIf { it.isNotBlank() && it != "all" } ?: current.scoreboardLeagueSlug,
+                homeRank = candidate.homeRank ?: current.homeRank,
+                awayRank = candidate.awayRank ?: current.awayRank,
                 isKnockout = candidate.isKnockout,
                 updatedAtMs = nowMs
             )
@@ -1011,8 +1039,8 @@ object MatchStateRepository {
                 competitionLogoUrl = candidate.competitionLogoUrl ?: current.competitionLogoUrl,
                 scoreboardLeagueSlug = candidate.leagueCode.takeIf { it.isNotBlank() && it != "all" } ?: current.scoreboardLeagueSlug,
                 scoreboardEventId = candidate.espnEventId.takeIf { it.isNotBlank() } ?: current.scoreboardEventId,
-                homeRank = if (candidate.isKnockout) null else (candidate.homeRank ?: current.homeRank),
-                awayRank = if (candidate.isKnockout) null else (candidate.awayRank ?: current.awayRank),
+                homeRank = candidate.homeRank ?: current.homeRank,
+                awayRank = candidate.awayRank ?: current.awayRank,
                 isKnockout = candidate.isKnockout
             )
             if (updated == current) return false

@@ -304,8 +304,7 @@ class DirettaListenerService : NotificationListenerService() {
                 PendingKickoffScheduler.schedulePendingKickoff(
                     context = applicationContext,
                     homeTeam = homeTeam,
-                    awayTeam = awayTeam,
-                    scope = scope
+                    awayTeam = awayTeam
                 )
             }
             lineupScheduled = true

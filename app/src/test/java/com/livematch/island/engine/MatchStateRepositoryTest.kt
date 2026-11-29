@@ -2,6 +2,7 @@ package com.livematch.island.engine
 
 import com.livematch.island.crests.EspnLiveMatchCandidate
 import com.livematch.island.crests.EspnLiveScorer
+import com.livematch.island.island.MatchIslandPayloadBuilder
 import com.livematch.island.model.EventSide
 import com.livematch.island.model.MatchEventType
 import com.livematch.island.model.MatchPeriod
@@ -332,6 +333,9 @@ class MatchStateRepositoryTest {
         val yellowRes = MatchStateRepository.ingestParsedUpdate(yellow, nowMs = t0 + 1000L, isDemo = true)
         assertEquals("GIALLO", yellowRes.match.activeAlertAt(t0 + 1500L)?.label)
         assertEquals("#FACC15", yellowRes.match.activeAlertAt(t0 + 1500L)?.colorHex)
+        assertEquals(MatchEventType.YELLOW_CARD, yellowRes.match.activeAlertAt(t0 + 1500L)?.type)
+        assertEquals(t0 + 1000L + 4000L, yellowRes.match.activeAlertAt(t0 + 1500L)?.expiresAtMs)
+        assertTrue(MatchIslandPayloadBuilder.buildPayload(yellowRes.match, t0 + 1500L, false).enableFloat)
 
         val red = DirettaNotificationParser.parseNotification(
             title = "Inter 0 - 0 Milan",
@@ -386,6 +390,72 @@ class MatchStateRepositoryTest {
 
         MatchStateRepository.clearGoalHighlight(res0.match.id)
         assertNull(MatchStateRepository.getActiveMatch()?.activeAlertAt(t0 + 6600L))
+    }
+
+    @Test
+    fun `Diretta yellow card still alerts when its score is older than the tracked match`() {
+        val t0 = 13_500_000L
+        val goal = DirettaNotificationParser.parseNotification("Inter 1 - 0 Milan", "68' Gol!").first()
+        MatchStateRepository.ingestParsedUpdate(goal, nowMs = t0)
+
+        val olderScoreYellow = DirettaNotificationParser.parseNotification(
+            title = "Inter 0 - 0 Milan",
+            text = "🟨 70' Ammonizione Barella (Inter)",
+            existingMatches = MatchStateRepository.getSnapshotMatches()
+        ).first()
+        val result = MatchStateRepository.ingestParsedUpdate(olderScoreYellow, nowMs = t0 + 1000L)
+
+        assertEquals(1, result.match.homeScore)
+        assertEquals(MatchEventType.YELLOW_CARD, result.match.activeAlertAt(t0 + 1500L)?.type)
+        assertTrue(result.isCriticalEvent)
+    }
+
+    @Test
+    fun `ESPN polling yellow card creates a short-lived pill alert with unique alert id`() {
+        val t0 = 16_500_000L
+        val live = EspnLiveMatchCandidate(
+            espnEventId = "yellow_poll_1",
+            leagueCode = "esp.1",
+            competitionName = "La Liga",
+            matchdayOrRound = "Giornata 12",
+            competitionAccentHex = "#F43F5E",
+            homeTeam = "Barcelona",
+            awayTeam = "Deportivo La Coruna",
+            homeScore = 0,
+            awayScore = 0,
+            minuteDisplay = "20'",
+            minute = 20,
+            addedMinute = 0,
+            period = MatchPeriod.FIRST_HALF,
+            homeRank = 1,
+            awayRank = 8,
+            isKnockout = false,
+            homeLogoUrl = null,
+            awayLogoUrl = null,
+            homeColorHex = "#A50044",
+            awayColorHex = "#FFFFFF",
+            events = emptyList()
+        )
+        val attached = MatchStateRepository.ingestEspnLiveCandidate(live, nowMs = t0)
+        val withYellow = live.copy(
+            events = listOf(EspnLiveScorer(EventSide.AWAY, "21'", 21, "Player", isYellowCard = true))
+        )
+
+        assertTrue(MatchStateRepository.applyEspnPollUpdate(attached.id, withYellow, nowMs = t0 + 1000L))
+        val cardAlert = MatchStateRepository.getActiveMatch()!!.activeAlertAt(t0 + 1500L)!!
+        assertEquals(MatchEventType.YELLOW_CARD, cardAlert.type)
+        assertEquals(EventSide.AWAY, cardAlert.side)
+        assertEquals("GIALLO", cardAlert.label)
+        assertEquals(t0 + 1000L + 4000L, cardAlert.expiresAtMs)
+        assertTrue(MatchIslandPayloadBuilder.buildPayload(MatchStateRepository.getActiveMatch()!!, t0 + 1500L, false).enableFloat)
+
+        val secondYellow = withYellow.copy(
+            events = withYellow.events + EspnLiveScorer(EventSide.HOME, "22'", 22, "Other", isYellowCard = true)
+        )
+        assertTrue(MatchStateRepository.applyEspnPollUpdate(attached.id, secondYellow, nowMs = t0 + 2000L))
+        val secondAlert = MatchStateRepository.getActiveMatch()!!.activeAlertAt(t0 + 2500L)!!
+        assertEquals(MatchEventType.YELLOW_CARD, secondAlert.type)
+        assertTrue(secondAlert.alertId != cardAlert.alertId)
     }
 
     @Test

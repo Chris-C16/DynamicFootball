@@ -27,6 +27,9 @@ class MatchAutoEnricherTest {
         assertTrue(MatchAutoEnricher.teamsMatchFuzzy("Genoa", "Genoa"))
         assertTrue(MatchAutoEnricher.teamsMatchFuzzy("Betis", "Real Betis"))
         assertTrue(MatchAutoEnricher.teamsMatchFuzzy("Rayo", "Rayo Vallecano"))
+        assertTrue(MatchAutoEnricher.teamsMatchFuzzy("A Coruña", "Deportivo La Coruña"))
+        assertTrue(MatchAutoEnricher.teamsMatchFuzzy("A Coruna", "Deportivo"))
+        assertTrue(MatchAutoEnricher.teamsMatchFuzzy("Barcellona", "Barcelona"))
         assertFalse(MatchAutoEnricher.teamsMatchFuzzy("Inter", "Inter Miami"))
     }
 
@@ -92,6 +95,22 @@ class MatchAutoEnricherTest {
         val yellows = enriched.timeline.filter { it.type == MatchEventType.YELLOW_CARD }
         assertEquals(1, yellows.size)
         assertEquals(EventSide.AWAY, yellows.first().side)
+
+        val sparseRefresh = espnCandidate.copy(
+            leagueCode = "all",
+            competitionName = "",
+            matchdayOrRound = "",
+            homeRank = null,
+            awayRank = null,
+            isKnockout = true
+        )
+        assertTrue(MatchStateRepository.applyAutoEnrichment(ingested.match.id, sparseRefresh, nowMs = t0 + 1000L))
+        val refreshed = MatchStateRepository.getActiveMatch()!!
+        assertEquals("Serie A", refreshed.competitionName)
+        assertEquals("Giornata 14", refreshed.matchdayOrRound)
+        assertEquals(1, refreshed.homeRank)
+        assertEquals(14, refreshed.awayRank)
+        assertEquals("ita.1", refreshed.scoreboardLeagueSlug)
     }
 
     @Test

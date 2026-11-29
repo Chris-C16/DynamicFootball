@@ -20,8 +20,8 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Arms a single one-shot Doze-safe alarm (~kickoff + 60s) when a pre-match lineup notification arrives,
- * so the match enters the pill automatically at 1' via ESPN without background polling loops.
+ * Resolves lineup fixtures independently of the notification-listener lifecycle, then retries ESPN
+ * briefly around kickoff until its scoreboard reports the match live.
  */
 object PendingKickoffScheduler {
 
@@ -36,11 +36,12 @@ object PendingKickoffScheduler {
     const val EXTRA_LEAGUE_SLUG = "extra_league_slug"
     const val EXTRA_MATCH_KEY = "extra_match_key"
     const val EXTRA_ATTEMPT = "extra_attempt"
-    private const val MAX_RETRY_ATTEMPTS = 2
+    private const val MAX_RETRY_ATTEMPTS = 5
     private const val RETRY_DELAY_MS = 90_000L
 
     private val scheduledAlarms = ConcurrentHashMap<String, Long>()
     private val inFlightLookups = ConcurrentHashMap.newKeySet<String>()
+    private val lookupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun buildMatchKey(homeTeam: String, awayTeam: String): String {
         return TeamIdentityHelper.buildMatchId(
@@ -51,7 +52,7 @@ object PendingKickoffScheduler {
     }
 
     /**
-     * Computes delay until kickoff + 60s when kickoff is within [-5m .. +2h] of [nowMs].
+     * Computes delay until kickoff + 60s when kickoff is within [-15m .. +2h] of [nowMs].
      * Returns null when the fixture is too far in the future or already too old.
      */
     fun computeScheduleDelayMs(kickoffAtMs: Long, nowMs: Long): Long? {
@@ -105,8 +106,7 @@ object PendingKickoffScheduler {
     fun schedulePendingKickoff(
         context: Context,
         homeTeam: String,
-        awayTeam: String,
-        scope: CoroutineScope
+        awayTeam: String
     ) {
         val appCtx = context.applicationContext
         val matchKey = buildMatchKey(homeTeam, awayTeam)
@@ -117,11 +117,25 @@ object PendingKickoffScheduler {
         if (scheduledAlarms.containsKey(matchKey)) return
         if (!inFlightLookups.add(matchKey)) return
 
-        scope.launch(Dispatchers.IO) {
+        lookupScope.launch {
             try {
                 if (isMatchAlreadyTracked(homeTeam, awayTeam)) return@launch
                 val schedule = LiveScoreboardClient.findMatchScheduleForKickoff(homeTeam, awayTeam)
-                    ?: return@launch
+                if (schedule == null) {
+                    if (tryClaimScheduleSlot(matchKey, nowMs + RETRY_DELAY_MS, nowMs)) {
+                        armAlarm(
+                            context = appCtx,
+                            matchKey = matchKey,
+                            homeTeam = homeTeam,
+                            awayTeam = awayTeam,
+                            espnEventId = "",
+                            leagueSlug = "",
+                            delayMs = RETRY_DELAY_MS,
+                            attempt = 0
+                        )
+                    }
+                    return@launch
+                }
 
                 val resolveNow = System.currentTimeMillis()
                 if (schedule.isLiveNow && schedule.liveCandidate != null) {
@@ -218,11 +232,16 @@ object PendingKickoffScheduler {
             return
         }
 
+        val scheduleFallback = if (eventId.isNotBlank()) {
+            null
+        } else {
+            LiveScoreboardClient.findMatchScheduleForKickoff(homeTeam, awayTeam)
+        }
         val liveCandidate = if (eventId.isNotBlank()) {
             LiveScoreboardClient.fetchSingleEventUpdate(leagueSlug.ifBlank { null }, eventId)
         } else {
-            null
-        } ?: LiveScoreboardClient.findMatchScheduleForKickoff(homeTeam, awayTeam)?.liveCandidate
+            scheduleFallback?.liveCandidate
+        }
 
         if (liveCandidate != null && liveCandidate.period != MatchPeriod.PRE_MATCH && liveCandidate.period != MatchPeriod.FULL_TIME) {
             val enriched = MatchAutoEnricher.enrichCandidateMetadata(appCtx, homeTeam, awayTeam)
@@ -239,14 +258,17 @@ object PendingKickoffScheduler {
         }
 
         if (attempt < MAX_RETRY_ATTEMPTS) {
+            val scheduledDelay = scheduleFallback?.let {
+                computeScheduleDelayMs(it.kickoffAtMs, System.currentTimeMillis())
+            }
             armAlarm(
                 context = appCtx,
                 matchKey = matchKey,
                 homeTeam = homeTeam,
                 awayTeam = awayTeam,
-                espnEventId = eventId,
-                leagueSlug = leagueSlug,
-                delayMs = RETRY_DELAY_MS,
+                espnEventId = scheduleFallback?.espnEventId ?: eventId,
+                leagueSlug = scheduleFallback?.leagueCode ?: leagueSlug,
+                delayMs = scheduledDelay ?: RETRY_DELAY_MS,
                 attempt = attempt + 1
             )
         } else {
