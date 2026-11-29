@@ -6,6 +6,7 @@ import com.livematch.island.crests.CrestBitmapProcessor
 import com.livematch.island.crests.EspnLiveMatchCandidate
 import com.livematch.island.crests.LeagueStandingsRepository
 import com.livematch.island.crests.TeamAliasRegistry
+import com.livematch.island.island.MatchIslandPayloadBuilder
 import com.livematch.island.model.EventSide
 import com.livematch.island.model.LiveMatch
 import com.livematch.island.model.MatchEvent
@@ -225,7 +226,11 @@ object MatchStateRepository {
                     goalDurationMs = goalHighlightDurationMs,
                     nowMs = nowMs
                 )
-                val highlightSide = if (initAlert?.type == MatchEventType.GOAL) initAlert.side else null
+                val highlightSide = if (initAlert?.type == MatchEventType.GOAL || initAlert?.type == MatchEventType.PENALTY_SCORED) {
+                    initAlert.side
+                } else {
+                    null
+                }
                 val highlightUntil = if (highlightSide != null) initAlert!!.untilMs else 0L
                 val created = LiveMatch(
                     id = matchId,
@@ -552,7 +557,11 @@ object MatchStateRepository {
 
             val resolvedActiveAlert = when {
                 newGoalTriggered -> buildPillEventAlert(
-                    eventType = MatchEventType.GOAL,
+                    eventType = if (resolvedTimelineType == MatchEventType.PENALTY_SCORED) {
+                        MatchEventType.PENALTY_SCORED
+                    } else {
+                        MatchEventType.GOAL
+                    },
                     side = parsed.eventSide,
                     homeColorHex = existing.homeColorHex,
                     awayColorHex = existing.awayColorHex,
@@ -714,7 +723,7 @@ object MatchStateRepository {
             val nextAway = awayColorHex?.takeIf { it.startsWith("#") } ?: current.awayColorHex
             if (nextHome == current.homeColorHex && nextAway == current.awayColorHex) return
             val refreshedAlert = current.activePillAlert?.let { alert ->
-                if (alert.type == MatchEventType.GOAL) {
+                if (alert.type == MatchEventType.GOAL || alert.type == MatchEventType.PENALTY_SCORED) {
                     val newColor = if (alert.side == EventSide.AWAY) nextAway else nextHome
                     alert.copy(colorHex = newColor)
                 } else {
@@ -1354,86 +1363,15 @@ object MatchStateRepository {
         goalDurationMs: Long,
         nowMs: Long
     ): PillEventAlert? {
-        return when (eventType) {
-            MatchEventType.GOAL, MatchEventType.PENALTY_SCORED -> PillEventAlert(
-                type = MatchEventType.GOAL,
-                side = side,
-                label = "GOL!",
-                colorHex = if (side == EventSide.AWAY) awayColorHex else homeColorHex,
-                untilMs = nowMs + goalDurationMs.coerceAtLeast(1000L)
-            )
-            MatchEventType.PENALTY_MISSED -> PillEventAlert(
-                type = MatchEventType.PENALTY_MISSED,
-                side = side,
-                label = "RIG ERR",
-                colorHex = "#F97316",
-                untilMs = nowMs + 5000L
-            )
-            MatchEventType.YELLOW_CARD -> PillEventAlert(
-                type = MatchEventType.YELLOW_CARD,
-                side = side,
-                label = "GIALLO",
-                colorHex = "#FACC15",
-                untilMs = nowMs + 4000L
-            )
-            MatchEventType.RED_CARD, MatchEventType.DOUBLE_YELLOW -> PillEventAlert(
-                type = eventType,
-                side = side,
-                label = "ROSSO",
-                colorHex = "#EF4444",
-                untilMs = nowMs + 5000L
-            )
-            MatchEventType.SUBSTITUTION -> PillEventAlert(
-                type = MatchEventType.SUBSTITUTION,
-                side = side,
-                label = "CAMBIO",
-                colorHex = "#38BDF8",
-                untilMs = nowMs + 4000L
-            )
-            MatchEventType.VAR_CHECK -> PillEventAlert(
-                type = MatchEventType.VAR_CHECK,
-                side = side,
-                label = "VAR?",
-                colorHex = "#A855F7",
-                untilMs = nowMs + 5000L
-            )
-            MatchEventType.VAR_DISALLOWED -> PillEventAlert(
-                type = MatchEventType.VAR_DISALLOWED,
-                side = side,
-                label = "VAR",
-                colorHex = "#F97316",
-                untilMs = nowMs + 5000L
-            )
-            MatchEventType.PENALTY_AWARDED -> PillEventAlert(
-                type = MatchEventType.PENALTY_AWARDED,
-                side = side,
-                label = "RIGORE",
-                colorHex = "#F59E0B",
-                untilMs = nowMs + 5000L
-            )
-            MatchEventType.VAR_PENALTY -> PillEventAlert(
-                type = MatchEventType.VAR_PENALTY,
-                side = side,
-                label = "RIG VAR",
-                colorHex = "#EC4899",
-                untilMs = nowMs + 5000L
-            )
-            MatchEventType.ADDED_TIME -> PillEventAlert(
-                type = MatchEventType.ADDED_TIME,
-                side = EventSide.NEUTRAL,
-                label = "+${addedMinutes.coerceAtLeast(1)}'",
-                colorHex = "#14B8A6",
-                untilMs = nowMs + 4000L
-            )
-            MatchEventType.FULLTIME -> PillEventAlert(
-                type = MatchEventType.FULLTIME,
-                side = EventSide.NEUTRAL,
-                label = "FT",
-                colorHex = "#E2E8F0",
-                untilMs = nowMs + 6000L
-            )
-            else -> null
-        }
+        return MatchIslandPayloadBuilder.createPillEventAlert(
+            eventType = eventType,
+            side = side,
+            homeColorHex = homeColorHex,
+            awayColorHex = awayColorHex,
+            addedMinutes = addedMinutes,
+            goalDurationMs = goalDurationMs,
+            nowMs = nowMs
+        )
     }
 
     private fun containsCardOrFoulKeyword(raw: String): Boolean {

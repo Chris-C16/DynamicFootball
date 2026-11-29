@@ -192,7 +192,9 @@ object LiveScoreboardClient {
             val slug = leagueObj?.optString("slug").orEmpty().trim()
             val rawName = leagueObj?.optString("name").orEmpty().trim()
             val translatedName = translateTournamentName(rawName, slug)
+            val resolvedSlug = slug.ifBlank { LeagueLogoRepository.resolveSlug(null, translatedName).orEmpty() }
             val logoUrl = extractPreferredLogoUrl(leagueObj?.optJSONArray("logos"))
+                ?: LeagueLogoRepository.fallbackLogoUrlForSlug(resolvedSlug)
             val weekNum = header.optJSONObject("week")?.optInt("number", 0)?.takeIf { it > 0 }
                 ?: root.optJSONObject("gameInfo")?.optInt("week", 0)?.takeIf { it > 0 }
 
@@ -334,8 +336,8 @@ object LiveScoreboardClient {
         var firstHref: String? = null
         for (i in 0 until logosArr.length()) {
             val obj = logosArr.optJSONObject(i) ?: continue
-            val href = obj.optString("href").trim()
-            if (!href.startsWith("http")) continue
+            val href = LeagueLogoRepository.normalizeLogoUrl(obj.optString("href")) ?: continue
+            if (LeagueLogoRepository.isGenericPlaceholderUrl(href)) continue
             if (firstHref == null) firstHref = href
             val relArr = obj.optJSONArray("rel")
             if (relArr != null) {
@@ -394,35 +396,59 @@ object LiveScoreboardClient {
     }
 
     fun inferSlugFromUidOrSeason(uid: String, seasonSlug: String): String {
-        val leagueId = Regex("""~l:(\d+)""").find(uid)?.groupValues?.get(1)
-        when (leagueId) {
-            "740" -> return "ita.1"
-            "745" -> return "ita.2"
-            "720" -> return "esp.1"
-            "700" -> return "eng.1"
-            "730" -> return "ger.1"
-            "710" -> return "fra.1"
-            "770" -> return "usa.1"
-        }
         val s = seasonSlug.lowercase(Locale.ROOT)
-        return when {
+        val seasonSlugResult = when {
             s.contains("italian-serie-a") -> "ita.1"
             s.contains("italian-serie-b") -> "ita.2"
             s.contains("laliga2") || s.contains("segunda") -> "esp.2"
             s.contains("laliga") -> "esp.1"
             s.contains("english-premier-league") -> "eng.1"
             s.contains("german-bundesliga") -> "ger.1"
-            s.contains("ligue-1") -> "fra.1"
+            s.contains("french-ligue-1") || s.contains("ligue-1") -> "fra.1"
             s.contains("champions-league") -> "uefa.champions"
             s.contains("europa-league") -> "uefa.europa"
             s.contains("conference-league") -> "uefa.europa.conf"
+            s.contains("italian-supercup") || s.contains("supercoppa-italiana") -> "ita.super_cup"
             s.contains("supercopa") || s.contains("spanish-super") -> "esp.super_cup"
             s.contains("coppa-italia") -> "ita.coppa_italia"
             s.contains("copa-del-rey") -> "esp.copa_del_rey"
             s.contains("fa-cup") -> "eng.fa"
+            s.contains("efl-cup") || s.contains("carabao-cup") -> "eng.league_cup"
             s.contains("dfb-pokal") -> "ger.dfb_pokal"
-            else -> "all"
+            s.contains("coupe-de-france") -> "fra.coupe_de_france"
+            s.contains("mls") || s.contains("major-league-soccer") -> "usa.1"
+            else -> ""
         }
+        if (seasonSlugResult.isNotBlank()) return seasonSlugResult
+
+        val leagueId = Regex("""~l:(\d+)""").find(uid)?.groupValues?.get(1)
+        when (leagueId) {
+            "730" -> return "ita.1"
+            "3931" -> return "ita.2"
+            "3956" -> return "ita.coppa_italia"
+            "8103" -> return "ita.super_cup"
+            "740" -> return "esp.1"
+            "3921" -> return "esp.2"
+            "3951" -> return "esp.copa_del_rey"
+            "8102" -> return "esp.super_cup"
+            "700" -> return "eng.1"
+            "3914" -> return "eng.2"
+            "3918" -> return "eng.fa"
+            "3920" -> return "eng.league_cup"
+            "720" -> return "ger.1"
+            "3954" -> return "ger.dfb_pokal"
+            "710" -> return "fra.1"
+            "3952" -> return "fra.coupe_de_france"
+            "775" -> return "uefa.champions"
+            "776" -> return "uefa.europa"
+            "20296" -> return "uefa.europa.conf"
+            "5462" -> return "uefa.super_cup"
+            "2395" -> return "uefa.nations"
+            "715" -> return "por.1"
+            "725" -> return "ned.1"
+            "770" -> return "usa.1"
+        }
+        return "all"
     }
 
     fun priorityForLeagueSlug(slug: String, compName: String): Int {

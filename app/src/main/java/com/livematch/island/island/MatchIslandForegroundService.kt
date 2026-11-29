@@ -16,7 +16,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.livematch.island.AppPreferences
-import com.livematch.island.crests.CompetitionLogoRepository
+import com.livematch.island.crests.LeagueLogoRepository
 import com.livematch.island.crests.LiveScoreboardClient
 import com.livematch.island.crests.MatchAutoEnricher
 import com.livematch.island.crests.TeamCrestRepository
@@ -155,18 +155,7 @@ class MatchIslandForegroundService : Service() {
     }
 
     private val highlightResetRunnable = Runnable {
-        val now = System.currentTimeMillis()
-        val expired = MatchStateRepository.expireAlertsIfNeeded(now)
-        val active = MatchStateRepository.getActiveMatch()
-        if (active != null && (expired || active.activeAlertAt(now) == null)) {
-            syncJob?.cancel()
-            notifier.notifyInstantResetSync(
-                match = active,
-                totalMatchCount = MatchStateRepository.getSnapshotMatches().size,
-                nowMs = now
-            )
-        }
-        performSync(forceFloat = false, isCriticalEvent = false, forceNotify = true)
+        handleAlertExpired(System.currentTimeMillis())
     }
 
     private val alertWatchRunnable = object : Runnable {
@@ -175,18 +164,30 @@ class MatchIslandForegroundService : Service() {
             val expired = MatchStateRepository.expireAlertsIfNeeded(now)
             val active = MatchStateRepository.getActiveMatch()
             val stillActive = active?.activeAlertAt(now)
-            if (expired) {
-                syncJob?.cancel()
-                notifier.notifyInstantResetSync(
-                    match = active,
-                    totalMatchCount = MatchStateRepository.getSnapshotMatches().size,
-                    nowMs = now
-                )
-                performSync(forceFloat = false, isCriticalEvent = false, forceNotify = true)
+            if (expired || stillActive == null) {
+                handleAlertExpired(now)
+                return
             }
-            if (stillActive != null) {
-                handler.postDelayed(this, 1000L)
-            }
+            handler.postDelayed(this, 1000L)
+        }
+    }
+
+    private fun handleAlertExpired(nowMs: Long) {
+        handler.removeCallbacks(highlightResetRunnable)
+        handler.removeCallbacks(alertWatchRunnable)
+        MatchStateRepository.expireAlertsIfNeeded(nowMs)
+        val active = MatchStateRepository.getActiveMatch()
+        if (active != null && active.activeAlertAt(nowMs) == null) {
+            syncJob?.cancel()
+            notifier.notifyInstantResetSync(
+                match = active,
+                totalMatchCount = MatchStateRepository.getSnapshotMatches().size,
+                nowMs = nowMs
+            )
+            scheduleNextMinuteTick()
+            scheduleNextCleanup(nowMs)
+        } else {
+            performSync(forceFloat = false, isCriticalEvent = false, forceNotify = false)
         }
     }
 
@@ -353,8 +354,15 @@ class MatchIslandForegroundService : Service() {
             scheduleNextCleanup(ts)
 
             val compLogoUrl = refreshedActive.competitionLogoUrl
-            val compLogoReady = compLogoUrl.isNullOrBlank() ||
-                CompetitionLogoRepository.getCachedLogoInstant(applicationContext, refreshedActive.scoreboardLeagueSlug, refreshedActive.competitionName) != null
+            val canResolveCompLogo = !compLogoUrl.isNullOrBlank() ||
+                LeagueLogoRepository.resolveSlug(refreshedActive.scoreboardLeagueSlug, refreshedActive.competitionName) != null
+            val compLogoReady = !canResolveCompLogo ||
+                LeagueLogoRepository.isLogoResolvedOrNegativeCached(
+                    applicationContext,
+                    refreshedActive.scoreboardLeagueSlug,
+                    refreshedActive.competitionName,
+                    ts
+                )
             val needsEspnAutoEnrich = !refreshedActive.isDemo && refreshedActive.scoreboardEventId.isNullOrBlank()
             val homeReady = TeamCrestRepository.isCrestResolvedOrNegativeCached(applicationContext, refreshedActive.homeTeam)
             val awayReady = TeamCrestRepository.isCrestResolvedOrNegativeCached(applicationContext, refreshedActive.awayTeam)
@@ -382,7 +390,7 @@ class MatchIslandForegroundService : Service() {
                         val (hc, ac, compBmp) = coroutineScope {
                             val hDef = async { TeamCrestRepository.getOrFetchCrest(applicationContext, targetHomeTeam) }
                             val aDef = async { TeamCrestRepository.getOrFetchCrest(applicationContext, targetAwayTeam) }
-                            val cDef = async { CompetitionLogoRepository.getOrFetchLogo(applicationContext, targetSlug, targetCompName, compLogoUrl) }
+                            val cDef = async { LeagueLogoRepository.getOrFetchLogo(applicationContext, targetSlug, targetCompName, compLogoUrl) }
                             Triple(hDef.await(), aDef.await(), cDef.await())
                         }
                         MatchStateRepository.updateTeamCrestColors(

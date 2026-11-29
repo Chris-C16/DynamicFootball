@@ -181,6 +181,28 @@ object LeagueStandingsRepository {
         try {
             val root = JSONObject(scoreboardRaw)
             val weekNum = root.optJSONObject("week")?.optInt("number", 0)?.takeIf { it > 0 }
+
+            val leaguesArr = root.optJSONArray("leagues")
+            val leagueSlugById = HashMap<String, String>()
+            val leagueNameBySlug = HashMap<String, String>()
+            val leagueLogoBySlug = HashMap<String, String>()
+            if (leaguesArr != null) {
+                for (lIdx in 0 until leaguesArr.length()) {
+                    val lObj = leaguesArr.optJSONObject(lIdx) ?: continue
+                    val lId = lObj.optString("id").trim()
+                    val lSlug = lObj.optString("slug").trim()
+                    val lName = lObj.optString("name").trim()
+                    val lLogo = LiveScoreboardClient.extractPreferredLogoUrl(lObj.optJSONArray("logos"))
+                    if (lId.isNotBlank() && lSlug.isNotBlank()) {
+                        leagueSlugById[lId] = lSlug
+                    }
+                    if (lSlug.isNotBlank()) {
+                        if (lName.isNotBlank()) leagueNameBySlug[lSlug] = lName
+                        if (lLogo != null) leagueLogoBySlug[lSlug] = lLogo
+                    }
+                }
+            }
+
             val events = root.optJSONArray("events") ?: return emptyList()
 
             for (i in 0 until events.length()) {
@@ -188,12 +210,17 @@ object LeagueStandingsRepository {
                 val eventId = ev.optString("id").ifBlank { "global_$i" }
                 val uid = ev.optString("uid")
                 val seasonSlug = ev.optJSONObject("season")?.optString("slug").orEmpty()
-                val inferredSlug = LiveScoreboardClient.inferSlugFromUidOrSeason(uid, seasonSlug)
+                val uidLeagueId = Regex("""~l:(\d+)""").find(uid)?.groupValues?.get(1)
+                val evLeagueObj = ev.optJSONObject("league")
+                val inferredSlug = evLeagueObj?.optString("slug")?.takeIf { it.isNotBlank() }
+                    ?: uidLeagueId?.let { leagueSlugById[it] }
+                    ?: LiveScoreboardClient.inferSlugFromUidOrSeason(uid, seasonSlug)
                 val knownLeague = supportedLeagues.firstOrNull { it.espnCode == inferredSlug }
 
-                val rawLeagueName = knownLeague?.displayName ?: seasonSlug
-                    .substringAfterLast('-', seasonSlug)
-                    .ifBlank { "" }
+                val rawLeagueName = knownLeague?.displayName
+                    ?: leagueNameBySlug[inferredSlug]
+                    ?: evLeagueObj?.optString("name")?.takeIf { it.isNotBlank() }
+                    ?: seasonSlug.substringAfterLast('-', seasonSlug).ifBlank { "" }
                 val compName = if (knownLeague != null) {
                     knownLeague.displayName
                 } else {
@@ -202,6 +229,9 @@ object LeagueStandingsRepository {
                 val accentHex = knownLeague?.accentHex ?: accentForCompetition(compName)
                 val isKoDefault = knownLeague?.isKnockoutDefault
                     ?: LiveScoreboardClient.isKnockoutTournament(inferredSlug, compName, "")
+                val resolvedLogoUrl = leagueLogoBySlug[inferredSlug]
+                    ?: LiveScoreboardClient.extractPreferredLogoUrl(evLeagueObj?.optJSONArray("logos"))
+                    ?: LeagueLogoRepository.fallbackLogoUrlForSlug(inferredSlug)
 
                 val comps = ev.optJSONArray("competitions") ?: continue
                 val comp = comps.optJSONObject(0) ?: continue
@@ -211,7 +241,7 @@ object LeagueStandingsRepository {
                     leagueCode = inferredSlug,
                     competitionName = compName,
                     accentHex = accentHex,
-                    competitionLogoUrl = null,
+                    competitionLogoUrl = resolvedLogoUrl,
                     weekNum = weekNum,
                     isKnockoutDefault = isKoDefault,
                     includeFinished = includeFinished
@@ -233,6 +263,7 @@ object LeagueStandingsRepository {
             val root = JSONObject(scoreboardRaw)
             val leagueObj = root.optJSONArray("leagues")?.optJSONObject(0)
             val compLogoUrl = LiveScoreboardClient.extractPreferredLogoUrl(leagueObj?.optJSONArray("logos"))
+                ?: LeagueLogoRepository.fallbackLogoUrlForSlug(league.espnCode)
             val rawLeagueName = leagueObj?.optString("name").orEmpty().trim()
             val compName = LiveScoreboardClient.translateTournamentName(rawLeagueName, league.espnCode)
                 .ifBlank { league.displayName }
@@ -620,13 +651,15 @@ object LeagueStandingsRepository {
                 val kickoffMs = parseEspnIsoTimestampMs(dateIso) ?: continue
 
                 val liveCandidate = if (state == "in") {
+                    val cLogo = LiveScoreboardClient.extractPreferredLogoUrl(leagueObj?.optJSONArray("logos"))
+                        ?: LeagueLogoRepository.fallbackLogoUrlForSlug(inferredSlug)
                     parseSingleCompetitionObject(
                         eventId = eventId,
                         comp = comp,
                         leagueCode = inferredSlug,
                         competitionName = compName,
                         accentHex = knownLeague?.accentHex ?: accentForCompetition(compName),
-                        competitionLogoUrl = null,
+                        competitionLogoUrl = cLogo,
                         weekNum = null,
                         isKnockoutDefault = knownLeague?.isKnockoutDefault ?: false,
                         includeFinished = false

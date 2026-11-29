@@ -357,7 +357,7 @@ class MatchStateRepositoryTest {
             existingMatches = MatchStateRepository.getSnapshotMatches()
         ).first()
         val varRes = MatchStateRepository.ingestParsedUpdate(varOff, nowMs = t0 + 4000L, isDemo = true)
-        assertEquals("VAR", varRes.match.activeAlertAt(t0 + 4500L)?.label)
+        assertEquals("NO GOL", varRes.match.activeAlertAt(t0 + 4500L)?.label)
         assertEquals("#F97316", varRes.match.activeAlertAt(t0 + 4500L)?.colorHex)
 
         val advanced = MatchStateRepository.advanceMatchClockForSimulation(res0.match.id, 5, nowMs = t0 + 5000L)

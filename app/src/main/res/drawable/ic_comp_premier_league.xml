@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Premier League violet + golden crown emblem -->
+    <path
+        android:fillColor="#FF5B21B6"
+        android:pathData="M12,2 A10,10 0 1,1 11.999,2 Z"
+        android:strokeColor="#FFC084FC"
+        android:strokeWidth="1.2" />
+    <path
+        android:fillColor="#FFFACC15"
+        android:pathData="M6.2,10.2 L8.6,12.5 L12,7.2 L15.4,12.5 L17.8,10.2 L16.7,15.8 H7.3 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M7.5,16.8 H16.5 V18.5 H7.5 Z" />
+</vector>

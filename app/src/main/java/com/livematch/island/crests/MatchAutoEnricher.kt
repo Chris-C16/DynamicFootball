@@ -70,7 +70,9 @@ object MatchAutoEnricher {
 
         val resolvedSlug = summary?.leagueSlug?.takeIf { it.isNotBlank() } ?: baseCandidate.leagueCode
         val resolvedCompName = summary?.competitionName?.takeIf { it.isNotBlank() } ?: baseCandidate.competitionName
-        val resolvedCompLogo = summary?.competitionLogoUrl ?: baseCandidate.competitionLogoUrl
+        val resolvedCompLogo = summary?.competitionLogoUrl
+            ?: baseCandidate.competitionLogoUrl
+            ?: LeagueLogoRepository.fallbackLogoUrlForSlug(resolvedSlug)
         val resolvedRound = baseCandidate.matchdayOrRound.ifBlank { summary?.matchdayOrRound.orEmpty() }
         val resolvedKnockout = summary?.isKnockout ?: baseCandidate.isKnockout
         val summaryCandidate = summary?.candidate
@@ -105,7 +107,7 @@ object MatchAutoEnricher {
                 TeamCrestRepository.getOrFetchCrest(context, awayTeam, baseCandidate.awayLogoUrl ?: summaryCandidate?.awayLogoUrl)
             }
             val logoDef = async {
-                CompetitionLogoRepository.getOrFetchLogo(
+                LeagueLogoRepository.getOrFetchLogo(
                     context = context,
                     leagueSlug = resolvedSlug,
                     competitionName = resolvedCompName,

@@ -1,6 +1,7 @@
 package com.livematch.island.island
 
 import com.livematch.island.PillDisplayMode
+import com.livematch.island.engine.MatchClock
 import com.livematch.island.model.EventSide
 import com.livematch.island.model.LiveMatch
 import com.livematch.island.model.MatchEvent
@@ -10,6 +11,7 @@ import com.livematch.island.model.PillEventAlert
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -234,47 +236,60 @@ class HyperIslandPayloadBuilderTest {
     }
 
     @Test
-    fun `renders symmetrical PillEventAlert mirroring for all 7 events on HOME, AWAY and NEUTRAL sides`() {
+    fun `renders symmetrical EventAlertSpec mirroring for all 13 events with unique alertId in stateKey`() {
         val now = 2_000_000L
-        data class AlertSpec(
+        data class ExpectedSpecCase(
             val type: MatchEventType,
             val side: EventSide,
-            val label: String,
-            val color: String
-        )
-        val specs = listOf(
-            AlertSpec(MatchEventType.GOAL, EventSide.HOME, "GOL!", "#1D4ED8"),
-            AlertSpec(MatchEventType.GOAL, EventSide.AWAY, "GOL!", "#DC2626"),
-            AlertSpec(MatchEventType.YELLOW_CARD, EventSide.HOME, "GIALLO", "#FACC15"),
-            AlertSpec(MatchEventType.YELLOW_CARD, EventSide.AWAY, "GIALLO", "#FACC15"),
-            AlertSpec(MatchEventType.RED_CARD, EventSide.HOME, "ROSSO", "#EF4444"),
-            AlertSpec(MatchEventType.RED_CARD, EventSide.AWAY, "ROSSO", "#EF4444"),
-            AlertSpec(MatchEventType.DOUBLE_YELLOW, EventSide.HOME, "ROSSO", "#EF4444"),
-            AlertSpec(MatchEventType.DOUBLE_YELLOW, EventSide.AWAY, "ROSSO", "#EF4444"),
-            AlertSpec(MatchEventType.SUBSTITUTION, EventSide.HOME, "CAMBIO", "#38BDF8"),
-            AlertSpec(MatchEventType.SUBSTITUTION, EventSide.AWAY, "CAMBIO", "#38BDF8"),
-            AlertSpec(MatchEventType.VAR_CHECK, EventSide.HOME, "VAR?", "#A855F7"),
-            AlertSpec(MatchEventType.VAR_CHECK, EventSide.AWAY, "VAR?", "#A855F7"),
-            AlertSpec(MatchEventType.VAR_CHECK, EventSide.NEUTRAL, "VAR?", "#A855F7"),
-            AlertSpec(MatchEventType.VAR_DISALLOWED, EventSide.HOME, "VAR", "#F97316"),
-            AlertSpec(MatchEventType.VAR_DISALLOWED, EventSide.AWAY, "VAR", "#F97316"),
-            AlertSpec(MatchEventType.VAR_DISALLOWED, EventSide.NEUTRAL, "VAR", "#F97316"),
-            AlertSpec(MatchEventType.PENALTY_AWARDED, EventSide.HOME, "RIGORE", "#F59E0B"),
-            AlertSpec(MatchEventType.PENALTY_AWARDED, EventSide.AWAY, "RIGORE", "#F59E0B"),
-            AlertSpec(MatchEventType.VAR_PENALTY, EventSide.HOME, "RIG VAR", "#EC4899"),
-            AlertSpec(MatchEventType.VAR_PENALTY, EventSide.AWAY, "RIG VAR", "#EC4899"),
-            AlertSpec(MatchEventType.ADDED_TIME, EventSide.NEUTRAL, "+5'", "#14B8A6"),
-            AlertSpec(MatchEventType.FULLTIME, EventSide.NEUTRAL, "FT", "#E2E8F0")
+            val expectedLabel: String,
+            val expectedColor: String,
+            val expectedDurationMs: Long,
+            val addedMins: Int = 0
         )
 
-        specs.forEach { spec ->
-            val alert = PillEventAlert(
-                type = spec.type,
+        val cases = listOf(
+            ExpectedSpecCase(MatchEventType.GOAL, EventSide.HOME, "GOL!", "#1D4ED8", 6_000L),
+            ExpectedSpecCase(MatchEventType.GOAL, EventSide.AWAY, "GOL!", "#DC2626", 6_000L),
+            ExpectedSpecCase(MatchEventType.PENALTY_AWARDED, EventSide.HOME, "RIGORE", "#F59E0B", 5_000L),
+            ExpectedSpecCase(MatchEventType.PENALTY_AWARDED, EventSide.AWAY, "RIGORE", "#F59E0B", 5_000L),
+            ExpectedSpecCase(MatchEventType.PENALTY_SCORED, EventSide.HOME, "GOL RIG!", "#1D4ED8", 6_000L),
+            ExpectedSpecCase(MatchEventType.PENALTY_SCORED, EventSide.AWAY, "GOL RIG!", "#DC2626", 6_000L),
+            ExpectedSpecCase(MatchEventType.PENALTY_MISSED, EventSide.HOME, "RIG NO", "#FB7185", 5_000L),
+            ExpectedSpecCase(MatchEventType.PENALTY_MISSED, EventSide.AWAY, "RIG NO", "#FB7185", 5_000L),
+            ExpectedSpecCase(MatchEventType.VAR_CHECK, EventSide.HOME, "VAR?", "#A855F7", 5_000L),
+            ExpectedSpecCase(MatchEventType.VAR_CHECK, EventSide.AWAY, "VAR?", "#A855F7", 5_000L),
+            ExpectedSpecCase(MatchEventType.VAR_CHECK, EventSide.NEUTRAL, "VAR?", "#A855F7", 5_000L),
+            ExpectedSpecCase(MatchEventType.VAR_DISALLOWED, EventSide.HOME, "NO GOL", "#F97316", 5_000L),
+            ExpectedSpecCase(MatchEventType.VAR_DISALLOWED, EventSide.AWAY, "NO GOL", "#F97316", 5_000L),
+            ExpectedSpecCase(MatchEventType.VAR_PENALTY, EventSide.HOME, "RIG VAR", "#EC4899", 5_000L),
+            ExpectedSpecCase(MatchEventType.VAR_PENALTY, EventSide.AWAY, "RIG VAR", "#EC4899", 5_000L),
+            ExpectedSpecCase(MatchEventType.YELLOW_CARD, EventSide.HOME, "GIALLO", "#FACC15", 4_000L),
+            ExpectedSpecCase(MatchEventType.YELLOW_CARD, EventSide.AWAY, "GIALLO", "#FACC15", 4_000L),
+            ExpectedSpecCase(MatchEventType.RED_CARD, EventSide.HOME, "ROSSO", "#EF4444", 5_000L),
+            ExpectedSpecCase(MatchEventType.RED_CARD, EventSide.AWAY, "ROSSO", "#EF4444", 5_000L),
+            ExpectedSpecCase(MatchEventType.SUBSTITUTION, EventSide.HOME, "CAMBIO", "#38BDF8", 4_000L),
+            ExpectedSpecCase(MatchEventType.SUBSTITUTION, EventSide.AWAY, "CAMBIO", "#38BDF8", 4_000L),
+            ExpectedSpecCase(MatchEventType.ADDED_TIME, EventSide.NEUTRAL, "+5'", "#14B8A6", 4_000L, addedMins = 5),
+            ExpectedSpecCase(MatchEventType.HALFTIME, EventSide.NEUTRAL, "HT", "#38BDF8", 5_000L),
+            ExpectedSpecCase(MatchEventType.FULLTIME, EventSide.NEUTRAL, "FT", "#E2E8F0", 6_000L)
+        )
+
+        assertEquals(13, MatchIslandPayloadBuilder.EVENT_ALERT_SPECS.size)
+
+        cases.forEach { spec ->
+            val alert = MatchIslandPayloadBuilder.createPillEventAlert(
+                eventType = spec.type,
                 side = spec.side,
-                label = spec.label,
-                colorHex = spec.color,
-                untilMs = now + 4000L
-            )
+                homeColorHex = "#1D4ED8",
+                awayColorHex = "#DC2626",
+                addedMinutes = spec.addedMins,
+                goalDurationMs = 6_000L,
+                nowMs = now
+            )!!
+            assertEquals(spec.expectedLabel, alert.label)
+            assertEquals(spec.expectedColor, alert.colorHex)
+            assertEquals(now + spec.expectedDurationMs, alert.expiresAtMs)
+
             val match = sampleMatch(now).copy(activePillAlert = alert)
             val activePayload = MatchIslandPayloadBuilder.buildPayload(
                 match = match,
@@ -283,13 +298,16 @@ class HyperIslandPayloadBuilderTest {
                 enableFloat = false,
                 pillDisplayMode = PillDisplayMode.CRESTS_AND_SCORE
             )
+            assertTrue(activePayload.enableFloat)
+            assertTrue(activePayload.dedupKey.contains(alert.alertId.toString()))
+
             val paramV2 = JSONObject(activePayload.jsonString).getJSONObject("param_v2")
             assertTrue("enableFloat should be true during ${spec.type} (${spec.side})", paramV2.getBoolean("enableFloat"))
             assertFalse("islandFirstFloat must stay false for ${spec.type}", paramV2.getBoolean("islandFirstFloat"))
 
             val paramIsland = paramV2.getJSONObject("param_island")
-            assertEquals(spec.color, paramIsland.getString("highlightColor"))
-            assertEquals(spec.label, activePayload.activeAlertLabel)
+            assertEquals(spec.expectedColor, paramIsland.getString("highlightColor"))
+            assertEquals(spec.expectedLabel, activePayload.activeAlertLabel)
 
             val bigArea = paramIsland.getJSONObject("bigIslandArea")
             val leftText = bigArea.getJSONObject("imageTextInfoLeft").getJSONObject("textInfo")
@@ -297,20 +315,20 @@ class HyperIslandPayloadBuilderTest {
 
             when (spec.side) {
                 EventSide.HOME -> {
-                    assertEquals("${spec.label} 2", leftText.getString("title"))
+                    assertEquals("${spec.expectedLabel} 2", leftText.getString("title"))
                     assertEquals("1", rightText.getString("title"))
                     assertTrue(leftText.getBoolean("showHighlightColor"))
                     assertFalse(rightText.getBoolean("showHighlightColor"))
                 }
                 EventSide.AWAY -> {
                     assertEquals("2", leftText.getString("title"))
-                    assertEquals("1 ${spec.label}", rightText.getString("title"))
+                    assertEquals("1 ${spec.expectedLabel}", rightText.getString("title"))
                     assertFalse(leftText.getBoolean("showHighlightColor"))
                     assertTrue(rightText.getBoolean("showHighlightColor"))
                 }
                 EventSide.NEUTRAL -> {
-                    assertEquals("${spec.label} 2", leftText.getString("title"))
-                    assertEquals("1 ${spec.label}", rightText.getString("title"))
+                    assertEquals("${spec.expectedLabel} 2", leftText.getString("title"))
+                    assertEquals("1 ${spec.expectedLabel}", rightText.getString("title"))
                     assertTrue(leftText.getBoolean("showHighlightColor"))
                     assertTrue(rightText.getBoolean("showHighlightColor"))
                 }
@@ -319,16 +337,121 @@ class HyperIslandPayloadBuilderTest {
             // Expired alert auto-reverts to clean score without float
             val expiredPayload = MatchIslandPayloadBuilder.buildPayload(
                 match = match,
-                nowMs = now + 4500L,
+                nowMs = now + spec.expectedDurationMs + 500L,
                 rightSideNoCrestFallback = false,
                 enableFloat = false,
                 pillDisplayMode = PillDisplayMode.CRESTS_AND_SCORE
             )
             val expiredV2 = JSONObject(expiredPayload.jsonString).getJSONObject("param_v2")
+            assertFalse(expiredPayload.enableFloat)
             assertFalse(expiredV2.getBoolean("enableFloat"))
             assertEquals("2", expiredPayload.leftTitle)
             assertEquals("1", expiredPayload.rightTitle)
             assertEquals(null, expiredPayload.activeAlertLabel)
         }
+    }
+
+    @Test
+    fun `unique alertId forces distinct stateKey across rapid back-to-back alerts like RIGORE then RIG VAR`() {
+        val now = 3_000_000L
+        val penAwarded = MatchIslandPayloadBuilder.createPillEventAlert(
+            eventType = MatchEventType.PENALTY_AWARDED,
+            side = EventSide.HOME,
+            homeColorHex = "#1D4ED8",
+            awayColorHex = "#DC2626",
+            nowMs = now
+        )!!
+        val varPenaltySameTs = MatchIslandPayloadBuilder.createPillEventAlert(
+            eventType = MatchEventType.VAR_PENALTY,
+            side = EventSide.HOME,
+            homeColorHex = "#1D4ED8",
+            awayColorHex = "#DC2626",
+            nowMs = now
+        )!!
+        val repeatedVarSameTs = MatchIslandPayloadBuilder.createPillEventAlert(
+            eventType = MatchEventType.VAR_PENALTY,
+            side = EventSide.HOME,
+            homeColorHex = "#1D4ED8",
+            awayColorHex = "#DC2626",
+            nowMs = now
+        )!!
+
+        assertNotEquals(penAwarded.alertId, varPenaltySameTs.alertId)
+        assertNotEquals(varPenaltySameTs.alertId, repeatedVarSameTs.alertId)
+
+        val payload1 = MatchIslandPayloadBuilder.buildPayload(
+            match = sampleMatch(now).copy(activePillAlert = penAwarded),
+            nowMs = now + 200L,
+            rightSideNoCrestFallback = false
+        )
+        val payload2 = MatchIslandPayloadBuilder.buildPayload(
+            match = sampleMatch(now).copy(activePillAlert = varPenaltySameTs),
+            nowMs = now + 200L,
+            rightSideNoCrestFallback = false
+        )
+        val payload3 = MatchIslandPayloadBuilder.buildPayload(
+            match = sampleMatch(now).copy(activePillAlert = repeatedVarSameTs),
+            nowMs = now + 200L,
+            rightSideNoCrestFallback = false
+        )
+        assertNotEquals(payload1.dedupKey, payload2.dedupKey)
+        assertNotEquals(payload2.dedupKey, payload3.dedupKey)
+    }
+
+    @Test
+    fun `expanded center badge never duplicates FT into FT bull FT or HT into HT bull HT`() {
+        val now = 4_000_000L
+        val ftAlert = MatchIslandPayloadBuilder.createPillEventAlert(
+            eventType = MatchEventType.FULLTIME,
+            side = EventSide.NEUTRAL,
+            homeColorHex = "#1D4ED8",
+            awayColorHex = "#DC2626",
+            nowMs = now
+        )!!
+        val ftMatch = sampleMatch(now).copy(
+            period = MatchPeriod.FULL_TIME,
+            anchorMinute = 90,
+            activePillAlert = ftAlert
+        )
+        val ftClock = MatchClock.computeDisplay(ftMatch, now + 500L)
+        val ftBadge = MatchIslandNotifier.formatCenterBadgeText(ftMatch, ftAlert, ftClock)
+        assertEquals("FT", ftBadge)
+        assertFalse(ftBadge.contains("FT • FT"))
+
+        val htAlert = MatchIslandPayloadBuilder.createPillEventAlert(
+            eventType = MatchEventType.HALFTIME,
+            side = EventSide.NEUTRAL,
+            homeColorHex = "#1D4ED8",
+            awayColorHex = "#DC2626",
+            nowMs = now
+        )!!
+        val htMatch = sampleMatch(now).copy(
+            period = MatchPeriod.HALF_TIME,
+            anchorMinute = 45,
+            activePillAlert = htAlert
+        )
+        val htClock = MatchClock.computeDisplay(htMatch, now + 500L)
+        val htBadge = MatchIslandNotifier.formatCenterBadgeText(htMatch, htAlert, htClock)
+        assertEquals("HT", htBadge)
+        assertFalse(htBadge.contains("HT • HT"))
+    }
+
+    @Test
+    fun `sliding window 2-line highlights keeps newest on top without Ammonito and formats penalty missed cleanly`() {
+        val now = 5_000_000L
+        val match = sampleMatch(now).copy(
+            timeline = listOf(
+                MatchEvent("3", MatchEventType.GOAL, EventSide.HOME, "54'", "M. Thuram", now + 3),
+                MatchEvent("2", MatchEventType.YELLOW_CARD, EventSide.HOME, "35'", "Ammonito C. Augusto", now + 2),
+                MatchEvent("1", MatchEventType.GOAL, EventSide.HOME, "20'", "Lautaro", now + 1),
+                MatchEvent("4", MatchEventType.PENALTY_MISSED, EventSide.AWAY, "72'", "Rigore sbagliato (Lautaro)", now + 4),
+                MatchEvent("5", MatchEventType.PENALTY_SCORED, EventSide.AWAY, "45+3'", "P. Sucic", now + 1)
+            )
+        )
+        val highlights = IslandMatchHighlightsFormatter.formatTeamHighlights(match)
+        assertEquals("⚽ 54' M. Thuram\n🟨 35' C. Augusto", highlights.homeText)
+        assertFalse(highlights.homeText.contains("Ammonito", ignoreCase = true))
+        assertFalse(highlights.homeText.contains("Lautaro"))
+        assertEquals("❌ 72' Rig. Lautaro\n⚽ 45+3' P. Sucic (Rig.)", highlights.awayText)
     }
 }

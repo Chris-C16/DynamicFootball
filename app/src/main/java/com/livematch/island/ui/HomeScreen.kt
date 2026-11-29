@@ -65,8 +65,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.livematch.island.AppPreferences
 import com.livematch.island.PillDisplayMode
-import com.livematch.island.crests.CompetitionLogoRepository
 import com.livematch.island.crests.EspnLiveMatchCandidate
+import com.livematch.island.crests.LeagueLogoRepository
 import com.livematch.island.crests.LeagueStandingsRepository
 import com.livematch.island.crests.LiveScoreboardClient
 import com.livematch.island.crests.MatchAutoEnricher
@@ -78,10 +78,12 @@ import com.livematch.island.engine.MatchStateRepository
 import com.livematch.island.island.CompetitionIconResolver
 import com.livematch.island.island.IslandEventIcons
 import com.livematch.island.island.MatchIslandForegroundService
+import com.livematch.island.island.MatchIslandNotifier
 import com.livematch.island.model.EventSide
 import com.livematch.island.model.LiveMatch
 import com.livematch.island.model.MatchEvent
 import com.livematch.island.model.MatchEventType
+import com.livematch.island.model.MatchPeriod
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -167,7 +169,7 @@ fun HomeScreen(
                 TeamCrestRepository.getOrFetchCrest(context, candidate.awayTeam, candidate.awayLogoUrl)
             }
             val logoDef = async {
-                CompetitionLogoRepository.getOrFetchLogo(
+                LeagueLogoRepository.getOrFetchLogo(
                     context = context,
                     leagueSlug = effectiveSlug,
                     competitionName = effectiveCompName,
@@ -246,7 +248,7 @@ fun HomeScreen(
         value = TeamCrestRepository.getOrFetchCrest(context, awayTeamName).bitmap
     }
     val compLogoBitmap by produceState<Bitmap?>(
-        initialValue = CompetitionLogoRepository.getCachedLogoInstant(
+        initialValue = LeagueLogoRepository.getCachedLogoInstant(
             context = context,
             leagueSlug = activeMatch?.scoreboardLeagueSlug,
             competitionName = activeMatch?.competitionName.orEmpty()
@@ -260,12 +262,12 @@ fun HomeScreen(
             value = null
             return@produceState
         }
-        value = CompetitionLogoRepository.getCachedLogoInstant(
+        value = LeagueLogoRepository.getCachedLogoInstant(
             context = context,
             leagueSlug = current.scoreboardLeagueSlug,
             competitionName = current.competitionName
         )
-        value = CompetitionLogoRepository.getOrFetchLogo(
+        value = LeagueLogoRepository.getOrFetchLogo(
             context = context,
             leagueSlug = current.scoreboardLeagueSlug,
             competitionName = current.competitionName,
@@ -684,6 +686,7 @@ private fun ActiveMatchHeroCard(
                 CompetitionLogoImage(
                     bitmap = compLogo,
                     competitionName = match.competitionName,
+                    leagueSlug = match.scoreboardLeagueSlug,
                     size = 15.dp
                 )
                 Spacer(Modifier.width(6.dp))
@@ -763,14 +766,18 @@ private fun ActiveMatchHeroCard(
                     color = if (heroAlert != null) heroAlertColor else Color.White
                 )
                 Spacer(Modifier.height(4.dp))
-                val badgeBg = if (heroAlert != null) heroAlertColor.copy(alpha = 0.28f) else Color(0xFF22C55E).copy(alpha = 0.18f)
-                val badgeBorder = if (heroAlert != null) heroAlertColor else Color(0xFF4ADE80)
-                val badgeText = if (heroAlert != null) {
-                    val prefix = if (heroAlert.type == MatchEventType.GOAL) "⚽ " else ""
-                    "$prefix${heroAlert.label} • ${clock.label}"
-                } else {
-                    clock.label
+                val isFullTime = match.period == MatchPeriod.FULL_TIME
+                val badgeBg = when {
+                    isFullTime -> Color(0xFF94A3B8).copy(alpha = 0.24f)
+                    heroAlert != null -> heroAlertColor.copy(alpha = 0.28f)
+                    else -> Color(0xFF22C55E).copy(alpha = 0.18f)
                 }
+                val badgeBorder = when {
+                    isFullTime -> Color(0xFFCBD5E1)
+                    heroAlert != null -> heroAlertColor
+                    else -> Color(0xFF4ADE80)
+                }
+                val badgeText = MatchIslandNotifier.formatCenterBadgeText(match, heroAlert, clock)
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
@@ -783,7 +790,11 @@ private fun ActiveMatchHeroCard(
                         fontFamily = font,
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp,
-                        color = if (heroAlert != null) Color.White else Color(0xFF86EFAC)
+                        color = when {
+                            isFullTime -> Color(0xFFE2E8F0)
+                            heroAlert != null -> Color.White
+                            else -> Color(0xFF86EFAC)
+                        }
                     )
                 }
             }
@@ -833,6 +844,11 @@ private fun ActiveMatchHeroCard(
         Spacer(Modifier.height(14.dp))
 
         // Match Progress Bar
+        val progressColors = if (match.period == MatchPeriod.FULL_TIME) {
+            listOf(Color(0xFF94A3B8), Color(0xFFE2E8F0))
+        } else {
+            listOf(Color(0xFF38BDF8), Color(0xFF22C55E))
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -845,11 +861,7 @@ private fun ActiveMatchHeroCard(
                     .fillMaxWidth(progressFraction)
                     .height(6.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(Color(0xFF38BDF8), Color(0xFF22C55E))
-                        )
-                    )
+                    .background(Brush.horizontalGradient(progressColors))
             )
         }
 
@@ -904,7 +916,8 @@ private fun TimelineEventRow(
         EventSide.NEUTRAL -> "LIVE"
     }
     val accent = when (event.type) {
-        MatchEventType.GOAL -> Color(0xFF4ADE80)
+        MatchEventType.GOAL, MatchEventType.PENALTY_SCORED -> Color(0xFF4ADE80)
+        MatchEventType.PENALTY_MISSED -> Color(0xFFFB7185)
         MatchEventType.VAR_CHECK -> Color(0xFFC084FC)
         MatchEventType.VAR_DISALLOWED -> Color(0xFFF97316)
         MatchEventType.PENALTY_AWARDED -> Color(0xFFF59E0B)
@@ -989,6 +1002,7 @@ private fun CrestImage(bitmap: Bitmap?, size: Dp) {
 private fun CompetitionLogoImage(
     bitmap: Bitmap?,
     competitionName: String,
+    leagueSlug: String? = null,
     size: Dp
 ) {
     val imageBitmap = remember(bitmap) {
@@ -1004,7 +1018,7 @@ private fun CompetitionLogoImage(
         )
     } else {
         Image(
-            painter = painterResource(id = CompetitionIconResolver.resolveDrawableRes(competitionName)),
+            painter = painterResource(id = CompetitionIconResolver.resolveDrawableRes(competitionName, leagueSlug)),
             contentDescription = null,
             modifier = Modifier.size(size)
         )
@@ -1175,7 +1189,7 @@ private fun LiveEspnFinderCard(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     filtered.forEach { c ->
                         val rowCompBitmap by produceState<Bitmap?>(
-                            initialValue = CompetitionLogoRepository.getCachedLogoInstant(
+                            initialValue = LeagueLogoRepository.getCachedLogoInstant(
                                 context,
                                 c.leagueCode,
                                 c.competitionName
@@ -1183,7 +1197,7 @@ private fun LiveEspnFinderCard(
                             key1 = c.espnEventId,
                             key2 = c.competitionLogoUrl
                         ) {
-                            value = CompetitionLogoRepository.getOrFetchLogo(
+                            value = LeagueLogoRepository.getOrFetchLogo(
                                 context = context,
                                 leagueSlug = c.leagueCode,
                                 competitionName = c.competitionName,
@@ -1223,6 +1237,7 @@ private fun LiveEspnFinderCard(
                             CompetitionLogoImage(
                                 bitmap = rowCompBitmap,
                                 competitionName = c.competitionName,
+                                leagueSlug = c.leagueCode,
                                 size = 22.dp
                             )
                             Spacer(Modifier.width(9.dp))

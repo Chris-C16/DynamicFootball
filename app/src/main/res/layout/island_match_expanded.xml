@@ -295,6 +295,17 @@
         android:progress="1"
         android:progressDrawable="@drawable/progress_island_match" />
 
+    <ProgressBar
+        android:id="@+id/pb_match_progress_fulltime"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent"
+        android:layout_height="4dp"
+        android:layout_marginTop="7dp"
+        android:max="90"
+        android:progress="90"
+        android:progressDrawable="@drawable/progress_island_match_fulltime"
+        android:visibility="gone" />
+
     <!-- Sezione inferiore compatta: 2 colonne eventi sotto le squadre (1 riga per evento via \n) oppure evento neutro centrato -->
     <FrameLayout
         android:layout_width="match_parent"

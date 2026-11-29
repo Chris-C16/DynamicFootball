@@ -23,6 +23,10 @@ object IslandMatchHighlightsFormatter {
         """^(?:ammonizion[ei]|ammonit[oa]|cartellino\s+giallo|yellow\s+card|booked|giallo)\s*[:\-–]?\s*""",
         RegexOption.IGNORE_CASE
     )
+    private val stripPenaltyMissedPrefixRegex = Regex(
+        """^(?:rigore\s+(?:sbagliato|fallito|parato|mancato)|errore\s+dal\s+dischetto|penalty\s+(?:missed|saved)|missed\s+penalty|rig\.?)\s*[:\-–]?\s*""",
+        RegexOption.IGNORE_CASE
+    )
     private val trailingTeamRegex = Regex("""\s*\([^)]*\)\s*$""")
 
     private const val MAX_LINES_PER_SIDE = 2
@@ -55,9 +59,9 @@ object IslandMatchHighlightsFormatter {
     private fun formatEventLine(ev: MatchEvent): String? {
         val min = ev.minuteDisplay.trim()
         return when (ev.type) {
-            MatchEventType.GOAL, MatchEventType.PENALTY_SCORED -> formatGoalChip(min, ev.description)
-            MatchEventType.PENALTY_MISSED -> listOf("❌", min, cleanPlayerLabel(ev.description, fallback = "Rig. sbagliato"))
-                .filter { it.isNotBlank() }.joinToString(" ")
+            MatchEventType.GOAL, MatchEventType.PENALTY_SCORED ->
+                formatGoalChip(min, ev.description, isPenalty = ev.type == MatchEventType.PENALTY_SCORED)
+            MatchEventType.PENALTY_MISSED -> formatPenaltyMissedChip(min, ev.description)
             MatchEventType.YELLOW_CARD -> formatYellowChip(min, ev.description)
             MatchEventType.RED_CARD, MatchEventType.DOUBLE_YELLOW -> formatRedChip(min, ev.description)
             MatchEventType.PENALTY_AWARDED, MatchEventType.VAR_PENALTY -> {
@@ -73,9 +77,31 @@ object IslandMatchHighlightsFormatter {
         }
     }
 
-    private fun formatGoalChip(min: String, description: String): String {
-        val player = cleanPlayerLabel(description, fallback = "Gol")
+    private fun formatGoalChip(min: String, description: String, isPenalty: Boolean = false): String {
+        val basePlayer = cleanPlayerLabel(description, fallback = "Gol")
+        val player = if (isPenalty &&
+            !basePlayer.contains("rig", ignoreCase = true) &&
+            !basePlayer.contains("pen", ignoreCase = true)
+        ) {
+            "$basePlayer (Rig.)"
+        } else {
+            basePlayer
+        }
         return listOf("⚽", min, player).filter { it.isNotBlank() }.joinToString(" ")
+    }
+
+    private fun formatPenaltyMissedChip(min: String, description: String): String {
+        var raw = description.trim()
+        val unwrappedParen = Regex("""^(?:rigore\s+(?:sbagliato|fallito|parato|mancato)|penalty\s+(?:missed|saved))\s*\(([^)]+)\)$""", RegexOption.IGNORE_CASE)
+            .find(raw)?.groupValues?.get(1)?.trim()
+        raw = unwrappedParen ?: stripPrefixesAndTeam(raw, stripPenaltyMissedPrefixRegex)
+        val player = raw.trim(':', '-', '–', '•', '(', ')', ' ')
+        val label = when {
+            player.isBlank() -> "Rig. sbagliato"
+            player.startsWith("Rig", ignoreCase = true) -> player
+            else -> "Rig. $player"
+        }
+        return listOf("❌", min, label).filter { it.isNotBlank() }.joinToString(" ")
     }
 
     private fun formatYellowChip(min: String, description: String): String {

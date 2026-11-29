@@ -15,13 +15,16 @@ import android.widget.RemoteViews
 import com.livematch.island.AppPreferences
 import com.livematch.island.MainActivity
 import com.livematch.island.R
-import com.livematch.island.crests.CompetitionLogoRepository
 import com.livematch.island.crests.CrestBitmapProcessor
+import com.livematch.island.crests.LeagueLogoRepository
 import com.livematch.island.crests.TeamCrestRepository
+import com.livematch.island.engine.ClockDisplay
 import com.livematch.island.engine.MatchClock
 import com.livematch.island.model.EventSide
 import com.livematch.island.model.LiveMatch
 import com.livematch.island.model.MatchEventType
+import com.livematch.island.model.MatchPeriod
+import com.livematch.island.model.PillEventAlert
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -37,6 +40,38 @@ class MatchIslandNotifier(context: Context) {
 
         fun resetDeduplication() {
             lastStateKey = ""
+        }
+
+        fun formatCenterBadgeText(
+            match: LiveMatch,
+            activeAlert: PillEventAlert?,
+            clock: ClockDisplay
+        ): String {
+            if (match.period == MatchPeriod.FULL_TIME) {
+                return "FT"
+            }
+            if (match.period == MatchPeriod.HALF_TIME) {
+                return if (activeAlert != null &&
+                    activeAlert.type != MatchEventType.HALFTIME &&
+                    !activeAlert.label.equals("HT", ignoreCase = true)
+                ) {
+                    "${activeAlert.label} • HT"
+                } else {
+                    "HT"
+                }
+            }
+            if (activeAlert != null) {
+                return if (activeAlert.type == MatchEventType.GOAL ||
+                    activeAlert.type == MatchEventType.PENALTY_SCORED
+                ) {
+                    "⚽ ${activeAlert.label} ${clock.label}"
+                } else if (activeAlert.label.equals(clock.label, ignoreCase = true)) {
+                    clock.label
+                } else {
+                    "${activeAlert.label} • ${clock.label}"
+                }
+            }
+            return clock.label
         }
     }
 
@@ -100,14 +135,14 @@ class MatchIslandNotifier(context: Context) {
             TeamCrestRepository.getBestAvailableCrestInstant(appContext, match.awayTeam)
         }
         val compLogo = if (allowNetworkFetch) {
-            CompetitionLogoRepository.getOrFetchLogo(
+            LeagueLogoRepository.getOrFetchLogo(
                 context = appContext,
                 leagueSlug = match.scoreboardLeagueSlug,
                 competitionName = match.competitionName,
                 logoUrl = match.competitionLogoUrl
             )
         } else {
-            CompetitionLogoRepository.getCachedLogoInstant(
+            LeagueLogoRepository.getCachedLogoInstant(
                 context = appContext,
                 leagueSlug = match.scoreboardLeagueSlug,
                 competitionName = match.competitionName
@@ -134,7 +169,7 @@ class MatchIslandNotifier(context: Context) {
         }
         val homeInstant = TeamCrestRepository.getBestAvailableCrestInstant(appContext, match.homeTeam).bitmap
         val awayInstant = TeamCrestRepository.getBestAvailableCrestInstant(appContext, match.awayTeam).bitmap
-        val compLogo = CompetitionLogoRepository.getCachedLogoInstant(
+        val compLogo = LeagueLogoRepository.getCachedLogoInstant(
             context = appContext,
             leagueSlug = match.scoreboardLeagueSlug,
             competitionName = match.competitionName
@@ -235,7 +270,7 @@ class MatchIslandNotifier(context: Context) {
         }
         val homeInstant = TeamCrestRepository.getBestAvailableCrestInstant(appContext, match.homeTeam).bitmap
         val awayInstant = TeamCrestRepository.getBestAvailableCrestInstant(appContext, match.awayTeam).bitmap
-        val compLogo = CompetitionLogoRepository.getCachedLogoInstant(
+        val compLogo = LeagueLogoRepository.getCachedLogoInstant(
             context = appContext,
             leagueSlug = match.scoreboardLeagueSlug,
             competitionName = match.competitionName
@@ -349,7 +384,7 @@ class MatchIslandNotifier(context: Context) {
                 } else {
                     setImageViewResource(
                         R.id.iv_competition_icon,
-                        CompetitionIconResolver.resolveDrawableRes(match.competitionName)
+                        CompetitionIconResolver.resolveDrawableRes(match.competitionName, match.scoreboardLeagueSlug)
                     )
                 }
                 setTextViewText(R.id.tv_competition_header, compHeader)
@@ -389,36 +424,53 @@ class MatchIslandNotifier(context: Context) {
             }
             setTextColor(R.id.tv_score, scoreColor)
 
-            if (activeAlert != null) {
-                if (activeAlert.type == MatchEventType.GOAL) {
+            val centerBadgeText = formatCenterBadgeText(match, activeAlert, clock)
+            when {
+                match.period == MatchPeriod.FULL_TIME -> {
+                    setInt(R.id.ll_minute_badge, "setBackgroundResource", R.drawable.bg_island_badge_fulltime)
+                    setViewVisibility(R.id.vf_live_dot, View.GONE)
+                    setTextViewText(R.id.tv_minute_badge, centerBadgeText)
+                    setTextColor(R.id.tv_minute_badge, Color.parseColor("#FFE2E8F0"))
+                }
+                activeAlert != null && (activeAlert.type == MatchEventType.GOAL || activeAlert.type == MatchEventType.PENALTY_SCORED) -> {
                     setInt(R.id.ll_minute_badge, "setBackgroundResource", R.drawable.bg_island_badge_goal)
                     setViewVisibility(R.id.vf_live_dot, View.GONE)
-                    setTextViewText(R.id.tv_minute_badge, "⚽ GOL! ${clock.label}")
+                    setTextViewText(R.id.tv_minute_badge, centerBadgeText)
                     setTextColor(R.id.tv_minute_badge, Color.parseColor("#FFFDE68A"))
-                } else {
+                }
+                activeAlert != null -> {
                     setInt(R.id.ll_minute_badge, "setBackgroundResource", R.drawable.bg_island_badge)
                     setViewVisibility(R.id.vf_live_dot, View.GONE)
-                    setTextViewText(R.id.tv_minute_badge, "${activeAlert.label} • ${clock.label}")
+                    setTextViewText(R.id.tv_minute_badge, centerBadgeText)
                     val badgeColor = runCatching { Color.parseColor(activeAlert.colorHex) }
                         .getOrDefault(Color.parseColor("#FF86EFAC"))
                     setTextColor(R.id.tv_minute_badge, badgeColor)
                 }
-            } else {
-                setInt(R.id.ll_minute_badge, "setBackgroundResource", R.drawable.bg_island_badge)
-                if (clock.isTicking) {
-                    setViewVisibility(R.id.vf_live_dot, View.VISIBLE)
-                    setImageViewBitmap(R.id.iv_live_dot_0, liveDotFrames[0])
-                    setImageViewBitmap(R.id.iv_live_dot_1, liveDotFrames[1])
-                    setImageViewBitmap(R.id.iv_live_dot_2, liveDotFrames[2])
-                    setImageViewBitmap(R.id.iv_live_dot_3, liveDotFrames[3])
-                } else {
-                    setViewVisibility(R.id.vf_live_dot, View.GONE)
+                else -> {
+                    setInt(R.id.ll_minute_badge, "setBackgroundResource", R.drawable.bg_island_badge)
+                    if (clock.isTicking) {
+                        setViewVisibility(R.id.vf_live_dot, View.VISIBLE)
+                        setImageViewBitmap(R.id.iv_live_dot_0, liveDotFrames[0])
+                        setImageViewBitmap(R.id.iv_live_dot_1, liveDotFrames[1])
+                        setImageViewBitmap(R.id.iv_live_dot_2, liveDotFrames[2])
+                        setImageViewBitmap(R.id.iv_live_dot_3, liveDotFrames[3])
+                    } else {
+                        setViewVisibility(R.id.vf_live_dot, View.GONE)
+                    }
+                    setTextViewText(R.id.tv_minute_badge, centerBadgeText)
+                    setTextColor(R.id.tv_minute_badge, Color.parseColor("#FF86EFAC"))
                 }
-                setTextViewText(R.id.tv_minute_badge, clock.label)
-                setTextColor(R.id.tv_minute_badge, Color.parseColor("#FF86EFAC"))
             }
 
-            setProgressBar(R.id.pb_match_progress, clock.maxProgress, clock.progress, false)
+            if (match.period == MatchPeriod.FULL_TIME) {
+                setViewVisibility(R.id.pb_match_progress, View.GONE)
+                setViewVisibility(R.id.pb_match_progress_fulltime, View.VISIBLE)
+                setProgressBar(R.id.pb_match_progress_fulltime, clock.maxProgress, clock.progress, false)
+            } else {
+                setViewVisibility(R.id.pb_match_progress_fulltime, View.GONE)
+                setViewVisibility(R.id.pb_match_progress, View.VISIBLE)
+                setProgressBar(R.id.pb_match_progress, clock.maxProgress, clock.progress, false)
+            }
 
             if (highlights.hasAnyHighlights) {
                 setViewVisibility(R.id.ll_team_highlights, View.VISIBLE)
@@ -428,7 +480,12 @@ class MatchIslandNotifier(context: Context) {
             } else {
                 setViewVisibility(R.id.ll_team_highlights, View.GONE)
                 setViewVisibility(R.id.ll_neutral_event, View.VISIBLE)
-                setImageViewResource(R.id.iv_event_icon, resolveEventIconResId(eventType))
+                val neutralIconType = when {
+                    match.period == MatchPeriod.HALF_TIME -> MatchEventType.HALFTIME
+                    match.period == MatchPeriod.FULL_TIME -> MatchEventType.FULLTIME
+                    else -> eventType
+                }
+                setImageViewResource(R.id.iv_event_icon, resolveEventIconResId(neutralIconType))
                 setTextViewText(R.id.tv_last_event, match.latestEventSummary())
             }
 
@@ -445,10 +502,11 @@ class MatchIslandNotifier(context: Context) {
             putParcelable(MatchIslandPayloadBuilder.PIC_BLANK_KEY, transparentBlankIcon)
         }
 
-        // Struttura allineata a DynamicLyrics: miui.focus.param + miui.focus.param.custom + miui.focus.rv
+        // Struttura allineata a DynamicLyrics: miui.focus.param + miui.focus.param.custom + miui.focus.enableFloat + miui.focus.rv
         val focusExtras = Bundle().apply {
             putString(MatchIslandPayloadBuilder.EXTRA_FOCUS_PARAM, payload.jsonString)
             putString(MatchIslandPayloadBuilder.EXTRA_FOCUS_PARAM_CUSTOM, payload.customJsonString)
+            putBoolean(MatchIslandPayloadBuilder.EXTRA_FOCUS_ENABLE_FLOAT, payload.enableFloat)
             putBundle(MatchIslandPayloadBuilder.EXTRA_FOCUS_PICS, picsBundle)
             putParcelable(MatchIslandPayloadBuilder.EXTRA_FOCUS_RV, rv)
             putParcelable(MatchIslandPayloadBuilder.EXTRA_FOCUS_RV_ISLAND_EXPAND, rv)
@@ -458,7 +516,7 @@ class MatchIslandNotifier(context: Context) {
         val accentInt = runCatching { Color.parseColor(payload.highlightColorHex) }
             .getOrDefault(Color.parseColor("#FF22C55E"))
 
-        // Notification.Builder nativo (come DynamicLyrics): niente banner heads-up, solo pillola live
+        // Notification.Builder nativo (come DynamicLyrics): priorità su Timer/Musica su tutti i 13 alert
         return Notification.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_football)
             .setLargeIcon(homeFocus96)
@@ -466,9 +524,10 @@ class MatchIslandNotifier(context: Context) {
             .setContentText("${clock.label} • ${match.latestEventSummary()}")
             .setColor(accentInt)
             .setColorized(false)
+            .setWhen(nowMs)
             .setShowWhen(false)
             .setOngoing(true)
-            .setOnlyAlertOnce(activeAlert == null)
+            .setOnlyAlertOnce(!payload.enableFloat)
             .setCategory(Notification.CATEGORY_SERVICE)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setContentIntent(openAppPending)

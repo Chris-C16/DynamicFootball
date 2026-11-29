@@ -2,6 +2,7 @@ package com.livematch.island.model
 
 import java.text.Normalizer
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 enum class EventSide {
     HOME,
@@ -44,12 +45,19 @@ enum class MatchEventType(
     SCORE_UPDATE("•", false)
 }
 
+object AlertIdGenerator {
+    private val sequence = AtomicLong(System.nanoTime())
+
+    fun next(): Long = sequence.incrementAndGet()
+}
+
 data class PillEventAlert(
     val type: MatchEventType,
     val side: EventSide,
     val label: String,
     val colorHex: String,
-    val untilMs: Long
+    val untilMs: Long,
+    val alertId: Long = AlertIdGenerator.next()
 ) {
     val expiresAtMs: Long
         get() = untilMs
@@ -67,12 +75,31 @@ data class MatchEvent(
 ) {
     fun formatSummary(): String {
         val minutePart = minuteDisplay.takeIf { it.isNotBlank() }?.let { "$it " }.orEmpty()
-        return "$minutePart$description".trim()
+        return "$minutePart${cleanSummaryDescription()}".trim()
     }
 
     fun formatCleanSummaryForIsland(): String {
         val minutePart = minuteDisplay.takeIf { it.isNotBlank() }?.let { "$it • " }.orEmpty()
-        return "$minutePart$description".trim()
+        return "$minutePart${cleanSummaryDescription()}".trim()
+    }
+
+    private fun cleanSummaryDescription(): String {
+        if (type != MatchEventType.YELLOW_CARD &&
+            type != MatchEventType.RED_CARD &&
+            type != MatchEventType.DOUBLE_YELLOW
+        ) {
+            return description
+        }
+        val stripped = description.trim()
+            .replace(
+                Regex(
+                    """^(?:ammonizion[ei]|ammonit[oa]|cartellino\s+giallo|yellow\s+card|booked|espulsion[ei]|espuls[oa]|cartellino\s+rosso|red\s+card|sent\s+off|doppio\s+giallo|secondo\s+giallo|second\s+yellow)\s*[:\-–]?\s*""",
+                    RegexOption.IGNORE_CASE
+                ),
+                ""
+            )
+            .trim()
+        return stripped.ifBlank { "Panchina" }
     }
 }
 
@@ -129,7 +156,8 @@ data class LiveMatch(
                 side = legacySide,
                 label = "GOL!",
                 colorHex = teamColor,
-                untilMs = goalHighlightUntilMs
+                untilMs = goalHighlightUntilMs,
+                alertId = goalHighlightUntilMs
             )
         }
         return null
@@ -137,7 +165,7 @@ data class LiveMatch(
 
     fun isGoalHighlightActive(nowMs: Long): Boolean {
         val alert = activeAlertAt(nowMs)
-        return alert?.type == MatchEventType.GOAL
+        return alert?.type == MatchEventType.GOAL || alert?.type == MatchEventType.PENALTY_SCORED
     }
 
     fun isAnyAlertActive(nowMs: Long): Boolean = activeAlertAt(nowMs) != null
@@ -175,17 +203,19 @@ object TeamIdentityHelper {
         "real", "atletico", "atlético", "sporting", "dynamo", "dinamo", "rb", "sv", "vfb", "tsg"
     )
 
-    private val codeOverrides: Map<String, String> = mapOf(
+    private val priorityCodeOverrides: Map<String, String> = mapOf(
         "inter" to "INT",
         "inter milan" to "INT",
         "inter milano" to "INT",
         "fc inter" to "INT",
         "internazionale" to "INT",
         "internazionale milano" to "INT",
+        "fc internazionale" to "INT",
         "fc internazionale milano" to "INT",
         "inter miami" to "MIA",
         "inter miami cf" to "MIA",
         "real madrid" to "RMA",
+        "real madrid cf" to "RMA",
         "ac milan" to "MIL",
         "milan" to "MIL",
         "as roma" to "ROM",
@@ -194,10 +224,12 @@ object TeamIdentityHelper {
         "barcelona" to "BAR",
         "barcellona" to "BAR",
         "juventus" to "JUV",
+        "juventus fc" to "JUV",
         "juve" to "JUV",
         "ssc napoli" to "NAP",
         "napoli" to "NAP",
         "atletico madrid" to "ATM",
+        "atletico de madrid" to "ATM",
         "atl madrid" to "ATM",
         "club atletico de madrid" to "ATM",
         "manchester united" to "MUN",
@@ -212,7 +244,11 @@ object TeamIdentityHelper {
         "bayern monaco" to "BAY",
         "bayern munchen" to "BAY",
         "fc bayern munich" to "BAY",
-        "bayern" to "BAY",
+        "fc bayern munchen" to "BAY",
+        "bayern" to "BAY"
+    )
+
+    private val secondaryCodeOverrides: Map<String, String> = mapOf(
         "hellas verona" to "VER",
         "verona" to "VER",
         "borussia dortmund" to "BVB",
@@ -262,7 +298,23 @@ object TeamIdentityHelper {
         return if (isDemo) "demo__$base" else base
     }
 
+    private fun normalizeCodeLookupKey(teamName: String): String {
+        return Normalizer.normalize(teamName.trim(), Normalizer.Form.NFD)
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .replace(Regex("[^A-Za-z0-9\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .lowercase(Locale.ROOT)
+    }
+
+    fun resolvePriorityOverrideCode(teamName: String): String? {
+        val cleaned = normalizeCodeLookupKey(teamName)
+        if (cleaned.isBlank()) return null
+        return priorityCodeOverrides[cleaned]
+    }
+
     fun resolvePreferredCode(teamName: String, espnAbbreviation: String? = null): String {
+        resolvePriorityOverrideCode(teamName)?.let { return it }
         val espnClean = espnAbbreviation?.trim()?.uppercase(Locale.ROOT)
         if (espnClean != null && espnAbbrRegex.matches(espnClean)) {
             return espnClean
@@ -278,7 +330,9 @@ object TeamIdentityHelper {
             .trim()
         if (cleaned.isBlank()) return "TEA"
 
-        codeOverrides[cleaned.lowercase(Locale.ROOT)]?.let { return it }
+        val lower = cleaned.lowercase(Locale.ROOT)
+        priorityCodeOverrides[lower]?.let { return it }
+        secondaryCodeOverrides[lower]?.let { return it }
 
         val words = cleaned.split(' ').filter { it.isNotBlank() }
         val significant = words.filterNot { it.lowercase(Locale.ROOT) in ignoredPrefixes }

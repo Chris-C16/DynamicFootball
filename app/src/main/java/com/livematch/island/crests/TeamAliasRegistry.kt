@@ -1,5 +1,6 @@
 package com.livematch.island.crests
 
+import com.livematch.island.model.TeamIdentityHelper
 import java.text.Normalizer
 import java.util.Locale
 
@@ -8,15 +9,20 @@ object TeamAliasRegistry {
     private val aliasMap: Map<String, String> = mapOf(
         // Serie A / Italia
         "inter" to "Inter Milan",
+        "inter milan" to "Inter Milan",
         "inter milano" to "Inter Milan",
         "fc inter" to "Inter Milan",
         "internazionale" to "Inter Milan",
+        "fc internazionale milano" to "Inter Milan",
+        "inter miami" to "Inter Miami",
+        "inter miami cf" to "Inter Miami",
         "milan" to "AC Milan",
         "ac milan" to "AC Milan",
         "roma" to "AS Roma",
         "as roma" to "AS Roma",
         "juve" to "Juventus",
         "juventus" to "Juventus",
+        "juventus fc" to "Juventus",
         "napoli" to "SSC Napoli",
         "ssc napoli" to "SSC Napoli",
         "lazio" to "SS Lazio",
@@ -75,8 +81,11 @@ object TeamAliasRegistry {
         "barca" to "Barcelona",
         "fc barcelona" to "Barcelona",
         "real madrid" to "Real Madrid",
+        "real madrid cf" to "Real Madrid",
         "atletico madrid" to "Atletico Madrid",
         "atl madrid" to "Atletico Madrid",
+        "atletico de madrid" to "Atletico Madrid",
+        "club atletico de madrid" to "Atletico Madrid",
         "atlético madrid" to "Atletico Madrid",
         "siviglia" to "Sevilla",
         "sevilla" to "Sevilla",
@@ -108,6 +117,8 @@ object TeamAliasRegistry {
         "bayern" to "Bayern Munich",
         "bayern monaco" to "Bayern Munich",
         "bayern munich" to "Bayern Munich",
+        "fc bayern munich" to "Bayern Munich",
+        "fc bayern munchen" to "Bayern Munich",
         "dortmund" to "Borussia Dortmund",
         "borussia dortmund" to "Borussia Dortmund",
         "leverkusen" to "Bayer Leverkusen",
@@ -197,5 +208,13 @@ object TeamAliasRegistry {
         return normalizeKey(resolved)
             .split(' ')
             .filter { it.isNotBlank() && it !in stopWords }
+    }
+
+    fun resolveTeamCode(teamName: String, espnAbbreviation: String? = null): String {
+        return TeamIdentityHelper.resolvePreferredCode(teamName, espnAbbreviation)
+    }
+
+    fun generateTeamCode(teamName: String): String {
+        return TeamIdentityHelper.generateTeamCode(teamName)
     }
 }
