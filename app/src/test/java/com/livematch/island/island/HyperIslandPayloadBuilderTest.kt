@@ -421,6 +421,32 @@ class HyperIslandPayloadBuilderTest {
     }
 
     @Test
+    fun `pill highlights sort recent goals cards and substitutions before first half events`() {
+        val now = 5_500_000L
+        val match = sampleMatch(now).copy(
+            timeline = listOf(
+                MatchEvent("old_goal", MatchEventType.GOAL, EventSide.HOME, "32'", "Lautaro", now + 5),
+                MatchEvent("recent_yellow", MatchEventType.YELLOW_CARD, EventSide.HOME, "85'", "Barella", now + 4),
+                MatchEvent("recent_sub", MatchEventType.SUBSTITUTION, EventSide.HOME, "86'", "Frattesi", now + 3),
+                MatchEvent("old_away_goal", MatchEventType.GOAL, EventSide.AWAY, "18'", "Leao", now + 2),
+                MatchEvent("recent_red", MatchEventType.RED_CARD, EventSide.AWAY, "84'", "Theo Hernandez", now + 1)
+            )
+        )
+
+        val highlights = IslandMatchHighlightsFormatter.formatTeamHighlights(match)
+        val payload = MatchIslandPayloadBuilder.buildPayload(
+            match = match,
+            nowMs = now,
+            rightSideNoCrestFallback = false
+        )
+
+        assertEquals("🔄 86' Frattesi\n🟨 85' Barella", highlights.homeText)
+        assertEquals("🟥 84' Theo Hernandez\n⚽ 18' Leao", highlights.awayText)
+        assertTrue(payload.dedupKey.contains(highlights.homeText))
+        assertTrue(payload.dedupKey.contains(highlights.awayText))
+    }
+
+    @Test
     fun `expanded center badge never duplicates FT into FT bull FT or HT into HT bull HT`() {
         val now = 4_000_000L
         val ftAlert = MatchIslandPayloadBuilder.createPillEventAlert(

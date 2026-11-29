@@ -145,7 +145,14 @@ object EventMerger {
             }
         }
 
-        return result
+        return sortNewestFirst(result, maxEvents)
+    }
+
+    fun sortNewestFirst(
+        events: List<MatchEvent>,
+        maxEvents: Int = DEFAULT_MAX_EVENTS
+    ): List<MatchEvent> {
+        return events
             .sortedWith(
                 compareByDescending<MatchEvent> { eventSortOrder(it) }
                     .thenByDescending { it.timestampMs }

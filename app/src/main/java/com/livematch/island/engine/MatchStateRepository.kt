@@ -413,7 +413,7 @@ object MatchStateRepository {
                     anchorMinute = if (parsed.minute != null) resolvedMinute else existing.anchorMinute,
                     anchorAddedMinute = if (parsed.minute != null) resolvedAdded else existing.anchorAddedMinute,
                     anchorTimestampMs = if (parsed.minute != null) nowMs else existing.anchorTimestampMs,
-                    timeline = (listOf(varEvent) + existing.timeline).take(MAX_TIMELINE_EVENTS),
+                    timeline = EventMerger.mergeSingleEvent(existing.timeline, varEvent, MAX_TIMELINE_EVENTS),
                     goalHighlightSide = null,
                     goalHighlightUntilMs = 0L,
                     activePillAlert = varAlert,
@@ -718,7 +718,7 @@ object MatchStateRepository {
                 anchorAddedMinute = nextAnchorAdded,
                 anchorTimestampMs = nowMs,
                 hasExplicitMinute = true,
-                timeline = (listOf(addedEvent) + current.timeline).take(MAX_TIMELINE_EVENTS),
+                timeline = EventMerger.mergeSingleEvent(current.timeline, addedEvent, MAX_TIMELINE_EVENTS),
                 activePillAlert = addedAlert,
                 updatedAtMs = nowMs
             )
@@ -849,7 +849,7 @@ object MatchStateRepository {
                 anchorAddedMinute = candidate.addedMinute,
                 anchorTimestampMs = nowMs,
                 hasExplicitMinute = true,
-                timeline = timeline,
+                timeline = EventMerger.sortNewestFirst(timeline, MAX_TIMELINE_EVENTS),
                 lastGoalSide = espnEventsNewestFirst.firstOrNull { it.type == MatchEventType.GOAL }?.side ?: existing?.lastGoalSide,
                 homeColorHex = homeColor,
                 awayColorHex = awayColor,

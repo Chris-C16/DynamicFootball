@@ -1,5 +1,6 @@
 package com.livematch.island.island
 
+import com.livematch.island.engine.EventMerger
 import com.livematch.island.model.EventSide
 import com.livematch.island.model.LiveMatch
 import com.livematch.island.model.MatchEvent
@@ -39,7 +40,7 @@ object IslandMatchHighlightsFormatter {
         val homeLines = ArrayList<String>()
         val awayLines = ArrayList<String>()
 
-        for (ev in match.timeline) {
+        for (ev in EventMerger.sortNewestFirst(match.timeline, match.timeline.size)) {
             if (ev.side != EventSide.HOME && ev.side != EventSide.AWAY) continue
             val formattedLine = formatEventLine(ev) ?: continue
             when (ev.side) {
