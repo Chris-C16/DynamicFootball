@@ -31,6 +31,7 @@ class DirettaListenerService : NotificationListenerService() {
 
     companion object {
         private const val HARD_REBIND_COOLDOWN_MS = 2500L
+        private const val STALE_ACTIVE_NOTIFICATION_AGE_MS = 2L * 60L * 60L * 1000L
 
         @Volatile
         private var instance: DirettaListenerService? = null
@@ -183,8 +184,54 @@ class DirettaListenerService : NotificationListenerService() {
             }
             .sortedBy { it.postTime }
 
-        for (sbn in candidates) {
+        val nowMs = System.currentTimeMillis()
+        val (staleCandidates, recentCandidates) = candidates.partition {
+            nowMs - it.postTime > STALE_ACTIVE_NOTIFICATION_AGE_MS
+        }
+        for (sbn in recentCandidates) {
             processIncomingStatusBarNotification(sbn, fromActiveScan = true)
+        }
+        if (staleCandidates.isNotEmpty()) {
+            importStaleNotificationsOnlyWhenEspnConfirmsLive(staleCandidates)
+        }
+    }
+
+    private fun importStaleNotificationsOnlyWhenEspnConfirmsLive(
+        staleNotifications: List<StatusBarNotification>
+    ) {
+        scope.launch(Dispatchers.IO) {
+            val liveCandidates = com.livematch.island.crests.LeagueStandingsRepository.fetchLiveScoreboardMatches()
+            if (liveCandidates.isEmpty()) return@launch
+
+            var importedAny = false
+            for (sbn in staleNotifications) {
+                val notification = sbn.notification ?: continue
+                val extracted = NotificationTextExtractor.extractFromNotification(notification)
+                val isGroupSummary = (notification.flags and android.app.Notification.FLAG_GROUP_SUMMARY) != 0
+                val notificationMatches = NotificationSplitter.split(
+                    extracted,
+                    isGroupSummary = isGroupSummary
+                ).mapNotNull { it.parsedTitleTeams }
+
+                val candidate = liveCandidates.firstOrNull { live ->
+                    notificationMatches.any { teams ->
+                        MatchAutoEnricher.teamsMatchFuzzy(teams.homeTeam, live.homeTeam) &&
+                            MatchAutoEnricher.teamsMatchFuzzy(teams.awayTeam, live.awayTeam)
+                    }
+                } ?: continue
+
+                MatchStateRepository.ingestEspnLiveCandidate(candidate, System.currentTimeMillis())
+                importedAny = true
+            }
+
+            if (importedAny) {
+                MatchIslandForegroundService.syncNow(
+                    context = applicationContext,
+                    forceFloat = false,
+                    isCriticalEvent = false,
+                    forceNotify = true
+                )
+            }
         }
     }
 

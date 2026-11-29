@@ -31,7 +31,7 @@ data class RawMatchPacket(
 object NotificationSplitter {
 
     private val leadingTagRegex = Regex(
-        """^(?:⚽|🟥|🟨|🔄|❌|▶️|⏸️|🏁|⏱️|🎯|★|⭐|\s)*(?:gol!?|goal!?|rete!?|live|var|ft|ht|rig|pen|espulsione|cartellino\s+rosso|red\s+card|ammonizione|cartellino\s+giallo|yellow\s+card|doppio\s+giallo|second\s+yellow|sostituzione|cambio|substitution|calcio\s+d['’]?inizio|kick[\s-]?off|intervallo|fine\s+partita|risultato\s+finale|finale|full[\s-]?time|half[\s-]?time|inizio\s+2°?\s*tempo|second\s+half)\s*[:\-–—!]?\s*""",
+        """^(?:⚽|🟥|🟨|🔄|❌|▶️|⏸️|🏁|⏱️|🎯|★|⭐|\s)*(?:gol!?|goal!?|rete!?|live|var|ft|ht|rig|pen|espulsione|cartellino\s+rosso|red\s+card|ammonizione|cartellino\s+giallo|yellow\s+card|doppio\s+giallo|second\s+yellow|sostituzione|cambio|substitution|calcio\s+d['’]?inizio|kick[\s-]?off|intervallo|fine\s+partita|risultato\s+finale|finale|full[\s-]?time|half[\s-]?time|inizio\s+2°?\s*tempo|second\s+half)\b\s*[:\-–—!]?\s*""",
         RegexOption.IGNORE_CASE
     )
 

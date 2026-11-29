@@ -151,64 +151,14 @@ fun HomeScreen(
             forceNotify = true
         )
         scope.launch(Dispatchers.IO) {
-            val resolvedMeta = if (candidate.leagueCode == "all" || candidate.competitionLogoUrl == null) {
-                LiveScoreboardClient.fetchEventSummary(candidate.espnEventId, includeFinished = false)
-            } else {
-                null
-            }
-            val effectiveSlug = resolvedMeta?.leagueSlug?.takeIf { it.isNotBlank() } ?: candidate.leagueCode
-            val effectiveCompName = resolvedMeta?.competitionName?.takeIf { it.isNotBlank() } ?: candidate.competitionName
-            val effectiveCompLogo = resolvedMeta?.competitionLogoUrl ?: candidate.competitionLogoUrl
-            val effectiveKnockout = resolvedMeta?.isKnockout ?: candidate.isKnockout
-            val initialRound = candidate.matchdayOrRound.ifBlank { resolvedMeta?.matchdayOrRound.orEmpty() }
-
-            val hDef = async {
-                TeamCrestRepository.getOrFetchCrest(context, candidate.homeTeam, candidate.homeLogoUrl)
-            }
-            val aDef = async {
-                TeamCrestRepository.getOrFetchCrest(context, candidate.awayTeam, candidate.awayLogoUrl)
-            }
-            val logoDef = async {
-                LeagueLogoRepository.getOrFetchLogo(
-                    context = context,
-                    leagueSlug = effectiveSlug,
-                    competitionName = effectiveCompName,
-                    logoUrl = effectiveCompLogo
-                )
-            }
-            val stDef = async {
-                if (!effectiveKnockout && effectiveSlug.isNotBlank() && effectiveSlug != "all") {
-                    LeagueStandingsRepository.fetchStandingsEnrichment(
-                        context = context,
-                        leagueSlug = effectiveSlug,
-                        homeTeam = candidate.homeTeam,
-                        awayTeam = candidate.awayTeam,
-                        isKnockout = false
-                    )
-                } else {
-                    null
-                }
-            }
-            val hc = hDef.await()
-            val ac = aDef.await()
-            logoDef.await()
-            val standings = stDef.await()
-
-            MatchStateRepository.updateTeamCrestColors(
-                matchId = liveMatch.id,
-                homeColorHex = candidate.homeColorHex ?: hc.dominantColorHex,
-                awayColorHex = candidate.awayColorHex ?: ac.dominantColorHex
+            val enrichedCandidate = MatchAutoEnricher.enrichCandidateMetadata(
+                context.applicationContext,
+                candidate
             )
-            MatchStateRepository.updateMatchLeagueMetadata(
+            MatchStateRepository.applyAutoEnrichment(
                 matchId = liveMatch.id,
-                competitionName = effectiveCompName,
-                matchdayOrRound = initialRound.ifBlank { standings?.matchdayLabel.orEmpty() },
-                competitionAccentHex = candidate.competitionAccentHex,
-                homeRank = if (effectiveKnockout) null else (candidate.homeRank ?: standings?.homeRank),
-                awayRank = if (effectiveKnockout) null else (candidate.awayRank ?: standings?.awayRank),
-                isKnockout = effectiveKnockout,
-                competitionLogoUrl = effectiveCompLogo,
-                scoreboardLeagueSlug = effectiveSlug
+                candidate = enrichedCandidate,
+                nowMs = System.currentTimeMillis()
             )
             MatchIslandForegroundService.syncNow(
                 context = context,
@@ -980,21 +930,23 @@ private fun CrestImage(bitmap: Bitmap?, size: Dp) {
     val imageBitmap = remember(bitmap) {
         bitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }?.asImageBitmap()
     }
-    if (imageBitmap != null) {
-        Image(
-            bitmap = imageBitmap,
-            contentDescription = null,
-            contentScale = ContentScale.Fit,
-            filterQuality = FilterQuality.High,
-            modifier = Modifier.size(size)
-        )
-    } else {
-        Box(
-            modifier = Modifier
-                .size(size)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.14f))
-        )
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(size + 6.dp)
+            .clip(CircleShape)
+            .background(Color(0xFF475569).copy(alpha = 0.48f))
+            .border(0.7.dp, Color.White.copy(alpha = 0.2f), CircleShape)
+    ) {
+        if (imageBitmap != null) {
+            Image(
+                bitmap = imageBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                filterQuality = FilterQuality.High,
+                modifier = Modifier.size(size)
+            )
+        }
     }
 }
 

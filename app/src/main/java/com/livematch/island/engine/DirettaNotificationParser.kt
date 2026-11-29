@@ -68,6 +68,16 @@ object DirettaNotificationParser {
         existingMatches: Collection<LiveMatch> = emptyList(),
         isGroupSummary: Boolean = false
     ): NotificationParseReport {
+        val rawNotificationLines = sequenceOf(title, bigText, text, subText)
+            .flatMap { it.lineSequence() }
+            .plus(textLines.asSequence())
+        if (isGroupSummary && rawNotificationLines.any(LineClassifier::isPostMatchNotificationMarker)) {
+            return NotificationParseReport(
+                updates = emptyList(),
+                ignoreReason = IGNORE_REASON_ALREADY_FINISHED
+            )
+        }
+
         val packets = NotificationSplitter.split(
             title = title,
             bigText = bigText,

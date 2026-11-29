@@ -85,6 +85,14 @@ object LineClassifier {
         """\b(?:ottavi|quarti|sedicesimi|trentaduesimi)\s+di\s+finale\b""",
         RegexOption.IGNORE_CASE
     )
+    private val postMatchStatusRegex = Regex(
+        """\b(?:finale|terminata|finished|full[\s-]?time|FT|AET|DCR|DTS|risultato\s+finale|fine\s+partita)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val postMatchRatingRegex = Regex(
+        """\bvoto\s+\d+(?:[.,]\d+)?\s*[★⭐]|\b(?:migliore\s+in\s+campo|man\s+of\s+the\s+match|MVP)\b""",
+        RegexOption.IGNORE_CASE
+    )
 
     private val addedMinuteRegex = Regex(
         """\b(\d{1,3})\s*(?:['’′]\s*\+\s*|\+\s*)(\d{1,2})(?:\s*['’′]|\s*min\.?\b)?""",
@@ -488,6 +496,12 @@ object LineClassifier {
         return null
     }
 
+    fun isPostMatchNotificationMarker(rawLine: String): Boolean {
+        val maskedLine = knockoutRoundMaskRegex.replace(rawLine, " ")
+        return postMatchStatusRegex.containsMatchIn(maskedLine) ||
+            postMatchRatingRegex.containsMatchIn(maskedLine)
+    }
+
     private fun inferSideFromLine(
         line: String,
         lineTeams: ParsedTitleTeams?,
@@ -547,7 +561,7 @@ object LineClassifier {
             cleaned = cleaned.replace(Regex("""[⚽🟥🟨🔄❌▶️⏸️🏁⏱️🎯★⭐]"""), "")
             cleaned = cleaned.replace(
                 Regex(
-                    """\b(?:gol!?|goal!?|rete!?|espulsion[ei]|espuls[oa]|cartellino\s+rosso|red\s+card|sent\s+off|ammonizion[ei]|ammonit[oa]|cartellino\s+giallo|yellow\s+card|booked|doppio\s+giallo|second\s+yellow|sostituzion[ei]|sostituit[oa]|entra\s+in\s+campo|esce\s+dal\s+campo|cambio|substitution|substituted|subbed|gol\s+annullato|annullat[oa]|disallowed|no\s+goal|no\s+gol|var|rigore\s+(?:segnato|trasformato|sbagliato|fallito|parato|assegnato|confermato)|penalty\s+(?:scored|missed|saved|awarded|confirmed)|calcio\s+d['’]?\s*inizio|kick[\s-]?off|fine\s+1°?\s*tempo|intervallo|half[\s-]?time|inizio\s+2°?\s*tempo|second\s+half|fine\s+partita|risultato\s+finale|finale|finished|d\.c\.r\.|d\.t\.s\.|dopo\s+t\.s\.|dopo\s+i\s+rigori|after\s+penalties|full[\s-]?time|tempi\s+supplementari|extra\s+time|calci\s+di\s+rigore|penalties|live)\b""",
+                    """\b(?:gol!?|goal!?|rete!?|espulsion[ei]|espuls[oa]|cartellino\s+rosso|red\s+card|sent\s+off|ammonizion[ei]|ammonit[oa]|cartellino\s+giallo|yellow\s+card|booked|doppio\s+giallo|second\s+yellow|sostituzion[ei]|entra\s+in\s+campo|esce\s+dal\s+campo|cambio|substitution|substituted|subbed|gol\s+annullato|annullat[oa]|disallowed|no\s+goal|no\s+gol|var|rigore\s+(?:segnato|trasformato|sbagliato|fallito|parato|assegnato|confermato)|penalty\s+(?:scored|missed|saved|awarded|confirmed)|calcio\s+d['’]?\s*inizio|kick[\s-]?off|fine\s+1°?\s*tempo|intervallo|half[\s-]?time|inizio\s+2°?\s*tempo|second\s+half|fine\s+partita|risultato\s+finale|finale|finished|d\.c\.r\.|d\.t\.s\.|dopo\s+t\.s\.|dopo\s+i\s+rigori|after\s+penalties|full[\s-]?time|tempi\s+supplementari|extra\s+time|calci\s+di\s+rigore|penalties|live)\b""",
                     RegexOption.IGNORE_CASE
                 ),
                 ""
@@ -595,7 +609,7 @@ object LineClassifier {
             MatchEventType.YELLOW_CARD, MatchEventType.DOUBLE_YELLOW, MatchEventType.RED_CARD -> {
                 if (cleaned.length >= 2) cleaned else "Panchina"
             }
-            MatchEventType.SUBSTITUTION -> if (cleaned.length >= 2) "Cambio: $cleaned" else if (sideTeam.isNotBlank()) "Sostituzione $sideTeam" else "Sostituzione"
+            MatchEventType.SUBSTITUTION -> if (cleaned.length >= 2) cleaned else if (sideTeam.isNotBlank()) "Sostituzione $sideTeam" else "Sostituzione"
             MatchEventType.KICKOFF -> "Calcio d'inizio"
             MatchEventType.HALFTIME -> "Fine 1° tempo"
             MatchEventType.SECOND_HALF -> "Inizio 2° tempo"

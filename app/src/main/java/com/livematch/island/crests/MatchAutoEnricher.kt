@@ -56,24 +56,31 @@ object MatchAutoEnricher {
             ?: findMatchingCandidate(homeTeam, awayTeam, LiveScoreboardClient.fetchPriorityFallbackPool(includeFinished = true))
             ?: return@withContext null
 
-        val needsSummary = baseCandidate.leagueCode == "all" ||
-            baseCandidate.competitionLogoUrl == null ||
-            baseCandidate.matchdayOrRound.isBlank() ||
-            baseCandidate.events.isEmpty() ||
-            baseCandidate.events.any { it.description.isBlank() || it.description == "Gol" || it.description == "Panchina" }
+        enrichCandidateMetadata(context, baseCandidate, homeTeam, awayTeam)
+    }
 
-        val summary = if (needsSummary) {
-            LiveScoreboardClient.fetchEventSummary(baseCandidate.espnEventId, includeFinished = true)
-        } else {
-            null
-        }
+    suspend fun enrichCandidateMetadata(
+        context: Context,
+        candidate: EspnLiveMatchCandidate
+    ): EspnLiveMatchCandidate = withContext(Dispatchers.IO) {
+        enrichCandidateMetadata(context, candidate, candidate.homeTeam, candidate.awayTeam)
+    }
+
+    private suspend fun enrichCandidateMetadata(
+        context: Context,
+        baseCandidate: EspnLiveMatchCandidate,
+        homeTeam: String,
+        awayTeam: String
+    ): EspnLiveMatchCandidate {
+        val summary = LiveScoreboardClient.fetchEventSummary(baseCandidate.espnEventId, includeFinished = true)
 
         val resolvedSlug = summary?.leagueSlug?.takeIf { it.isNotBlank() } ?: baseCandidate.leagueCode
         val resolvedCompName = summary?.competitionName?.takeIf { it.isNotBlank() } ?: baseCandidate.competitionName
         val resolvedCompLogo = summary?.competitionLogoUrl
             ?: baseCandidate.competitionLogoUrl
             ?: LeagueLogoRepository.fallbackLogoUrlForSlug(resolvedSlug)
-        val resolvedRound = baseCandidate.matchdayOrRound.ifBlank { summary?.matchdayOrRound.orEmpty() }
+        val resolvedRound = summary?.matchdayOrRound?.takeIf { it.isNotBlank() }
+            ?: baseCandidate.matchdayOrRound
         val resolvedKnockout = summary?.isKnockout ?: baseCandidate.isKnockout
         val summaryCandidate = summary?.candidate
 
@@ -99,7 +106,7 @@ object MatchAutoEnricher {
             null
         }
 
-        coroutineScope {
+        return coroutineScope {
             val hCrestDef = async {
                 TeamCrestRepository.getOrFetchCrest(context, homeTeam, baseCandidate.homeLogoUrl ?: summaryCandidate?.homeLogoUrl)
             }
@@ -129,8 +136,8 @@ object MatchAutoEnricher {
                 period = summaryCandidate?.period ?: baseCandidate.period,
                 homeScore = summaryCandidate?.homeScore ?: baseCandidate.homeScore,
                 awayScore = summaryCandidate?.awayScore ?: baseCandidate.awayScore,
-                homeRank = if (resolvedKnockout) null else (baseCandidate.homeRank ?: standings?.homeRank),
-                awayRank = if (resolvedKnockout) null else (baseCandidate.awayRank ?: standings?.awayRank),
+                homeRank = if (resolvedKnockout) null else (baseCandidate.homeRank ?: summaryCandidate?.homeRank ?: standings?.homeRank),
+                awayRank = if (resolvedKnockout) null else (baseCandidate.awayRank ?: summaryCandidate?.awayRank ?: standings?.awayRank),
                 isKnockout = resolvedKnockout,
                 homeLogoUrl = baseCandidate.homeLogoUrl ?: summaryCandidate?.homeLogoUrl,
                 awayLogoUrl = baseCandidate.awayLogoUrl ?: summaryCandidate?.awayLogoUrl,

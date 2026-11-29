@@ -4,6 +4,7 @@ import com.livematch.island.model.EventSide
 import com.livematch.island.model.LiveMatch
 import com.livematch.island.model.MatchEventType
 import com.livematch.island.model.MatchPeriod
+import com.livematch.island.model.TeamIdentityHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -63,6 +64,17 @@ class DirettaNotificationParserTest {
         assertEquals("Arsenal", u.homeTeam)
         assertEquals("Chelsea", u.awayTeam)
         assertEquals(MatchEventType.KICKOFF, u.eventType)
+    }
+
+    @Test
+    fun `parses Everton Liverpool score without stripping the live prefix from Liverpool`() {
+        val teams = NotificationSplitter.parseTitleTeamsAndScore("Everton - Liverpool 1 - 1")
+
+        assertNotNull(teams)
+        assertEquals("Everton", teams?.homeTeam)
+        assertEquals("Liverpool", teams?.awayTeam)
+        assertEquals("EVE", TeamIdentityHelper.generateTeamCode(teams!!.homeTeam))
+        assertEquals("LIV", TeamIdentityHelper.generateTeamCode(teams.awayTeam))
     }
 
     @Test
@@ -844,6 +856,18 @@ class DirettaNotificationParserTest {
         val subOn = LineClassifier.classify("74' Subentrato ★ Araujo R.")
         assertTrue(subOn is ClassifiedLine.EventLine)
         assertEquals(MatchEventType.SUBSTITUTION, (subOn as ClassifiedLine.EventLine).eventType)
+        assertEquals(
+            "Subentrato Araujo R.",
+            LineClassifier.extractCleanDetail(
+                eventType = MatchEventType.SUBSTITUTION,
+                side = EventSide.NEUTRAL,
+                homeTeam = "",
+                awayTeam = "",
+                rawSource = "74' Subentrato ★ Araujo R.",
+                hasOwnGoal = false,
+                hasPenaltyTag = false
+            )
+        )
 
         val subOff = LineClassifier.classify("84' Sostituito ★ Gordon A.")
         assertTrue(subOff is ClassifiedLine.EventLine)
@@ -863,5 +887,21 @@ class DirettaNotificationParserTest {
         ).first()
         assertEquals(MatchEventType.YELLOW_CARD, coachCard.eventType)
         assertEquals("Mourinho J.", coachCard.scorerOrDetail)
+    }
+
+    @Test
+    fun `grouped post-match rating blocks historical substitution and goal rows`() {
+        val report = DirettaNotificationParser.parseNotificationWithReport(
+            title = "Everton - Liverpool 1 - 1",
+            textLines = listOf(
+                "Voto 6.5 ★ Araujo R.",
+                "74' Subentrato ★ Araujo R.",
+                "68' Gol! Salah M."
+            ),
+            isGroupSummary = true
+        )
+
+        assertTrue(report.updates.isEmpty())
+        assertEquals(DirettaNotificationParser.IGNORE_REASON_ALREADY_FINISHED, report.ignoreReason)
     }
 }

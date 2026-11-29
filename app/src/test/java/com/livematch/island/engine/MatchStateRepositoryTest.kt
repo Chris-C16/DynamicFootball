@@ -690,6 +690,47 @@ class MatchStateRepositoryTest {
     }
 
     @Test
+    fun `auto enrichment closes a tracked match immediately when ESPN reports final`() {
+        val t0 = 17_200_000L
+        val liveCandidate = EspnLiveMatchCandidate(
+            espnEventId = "final_enrichment_1",
+            leagueCode = "eng.1",
+            competitionName = "Premier League",
+            matchdayOrRound = "Giornata 12",
+            competitionAccentHex = "#8B5CF6",
+            homeTeam = "Everton",
+            awayTeam = "Liverpool",
+            homeScore = 1,
+            awayScore = 1,
+            minuteDisplay = "90+4'",
+            minute = 90,
+            addedMinute = 4,
+            period = MatchPeriod.SECOND_HALF,
+            homeRank = 15,
+            awayRank = 1,
+            isKnockout = false,
+            homeLogoUrl = null,
+            awayLogoUrl = null,
+            homeColorHex = null,
+            awayColorHex = null,
+            events = emptyList()
+        )
+        val attached = MatchStateRepository.ingestEspnLiveCandidate(liveCandidate, nowMs = t0)
+        val finalCandidate = liveCandidate.copy(
+            minuteDisplay = "FT",
+            period = MatchPeriod.FULL_TIME,
+            homeScore = 1,
+            awayScore = 1
+        )
+
+        assertTrue(MatchStateRepository.applyAutoEnrichment(attached.id, finalCandidate, nowMs = t0 + 1_000L))
+        val finished = MatchStateRepository.getActiveMatch()!!
+        assertEquals(MatchPeriod.FULL_TIME, finished.period)
+        assertNotNull(finished.finishedAtMs)
+        assertEquals(MatchEventType.FULLTIME, finished.timeline.first().type)
+    }
+
+    @Test
     fun `un-timed goal starts at LIVE never 1 then 50 enriched notification updates goal in-place without duplicate`() {
         val t0 = 18_000_000L
         val push1 = DirettaNotificationParser.parseNotification(
