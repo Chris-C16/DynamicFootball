@@ -50,6 +50,14 @@ data class ClubCatalogEntry(
     val defaultRank: Int
 )
 
+data class CompetitionPreset(
+    val name: String,
+    val defaultRound: String,
+    val leagueSlug: String,
+    val defaultHomeTeam: String,
+    val defaultAwayTeam: String
+)
+
 object ClubCatalog {
     val teams = listOf(
         ClubCatalogEntry("Inter", "Serie A", 1),
@@ -83,13 +91,21 @@ object ClubCatalog {
         ClubCatalogEntry("Ajax", "Europa League", 14)
     )
 
-    val competitions = listOf(
-        "Serie A" to "Giornata 14",
-        "Champions League" to "Giornata 5",
-        "La Liga" to "Giornata 15",
-        "Premier League" to "Giornata 13",
-        "Coppa Italia" to "Ottavi"
+    val competitionPresets = listOf(
+        CompetitionPreset("Serie A", "Giornata 14", "ita.1", "Inter", "Milan"),
+        CompetitionPreset("Champions League", "Giornata 5", "uefa.champions", "Real Madrid", "Manchester City"),
+        CompetitionPreset("Premier League", "Giornata 13", "eng.1", "Liverpool", "Arsenal"),
+        CompetitionPreset("La Liga", "Giornata 15", "esp.1", "Real Madrid", "Barcellona"),
+        CompetitionPreset("Coppa Italia", "Ottavi", "ita.coppa_italia", "Inter", "Juventus")
     )
+
+    val competitions: List<Pair<String, String>> =
+        competitionPresets.map { it.name to it.defaultRound }
+
+    fun indexOfTeam(name: String, fallback: Int): Int {
+        val idx = teams.indexOfFirst { it.name.equals(name, ignoreCase = true) }
+        return if (idx >= 0) idx else fallback
+    }
 }
 
 @Composable
@@ -134,23 +150,24 @@ fun LiveSimulatorPanelCard(
     var simHomeIdx by remember { mutableStateOf(0) } // Inter
     var simAwayIdx by remember { mutableStateOf(3) } // Milan
     var simCompIdx by remember { mutableStateOf(0) } // Serie A
-    var simCustomRound by remember { mutableStateOf(ClubCatalog.competitions[0].second) }
+    var simCustomRound by remember { mutableStateOf(ClubCatalog.competitionPresets[0].defaultRound) }
     var selectedEventSide by remember { mutableStateOf(EventSide.HOME) }
 
     val homeEntry = ClubCatalog.teams[simHomeIdx % ClubCatalog.teams.size]
     val awayEntry = ClubCatalog.teams[simAwayIdx % ClubCatalog.teams.size]
-    val compEntry = ClubCatalog.competitions[simCompIdx % ClubCatalog.competitions.size]
+    val compPreset = ClubCatalog.competitionPresets[simCompIdx % ClubCatalog.competitionPresets.size]
     val simHomeCode = TeamIdentityHelper.generateTeamCode(homeEntry.name)
     val simAwayCode = TeamIdentityHelper.generateTeamCode(awayEntry.name)
 
-    val simConfig = remember(homeEntry, awayEntry, compEntry, simCustomRound) {
+    val simConfig = remember(homeEntry, awayEntry, compPreset, simCustomRound) {
         SimulatorConfig(
             homeTeam = homeEntry.name,
             awayTeam = awayEntry.name,
-            competitionName = compEntry.first,
+            competitionName = compPreset.name,
             matchdayOrRound = simCustomRound,
             homeRank = homeEntry.defaultRank.takeIf { it > 0 },
-            awayRank = awayEntry.defaultRank.takeIf { it > 0 }
+            awayRank = awayEntry.defaultRank.takeIf { it > 0 },
+            leagueSlug = compPreset.leagueSlug
         )
     }
 
@@ -163,7 +180,7 @@ fun LiveSimulatorPanelCard(
             .padding(16.dp)
     ) {
         Text(
-            text = "TESTA LA PILLOLA (SIMULATORE)",
+            text = "TESTA LA PILLOLA (SIMULATORE 13 EVENTI)",
             fontFamily = font,
             fontWeight = FontWeight.Bold,
             fontSize = 11.sp,
@@ -172,7 +189,7 @@ fun LiveSimulatorPanelCard(
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "Scegli squadre, competizione e giornata per testare subito pop-up GOL!, icone HD e animazioni ViewFlipper.",
+            text = "Scegli competizione e squadre per testare tutti i 13 alert HyperIsland, i loghi ufficiali dei campionati e l'orologio monotono.",
             fontFamily = font,
             fontSize = 12.sp,
             lineHeight = 16.sp,
@@ -212,14 +229,14 @@ fun LiveSimulatorPanelCard(
 
         Spacer(Modifier.height(8.dp))
 
-        // Selectors Competizione & Giornata
+        // Selectors Competizione & Giornata (imposta anche squadre e slug competizione coerenti)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            ClubCatalog.competitions.forEachIndexed { idx, pair ->
+            ClubCatalog.competitionPresets.forEachIndexed { idx, preset ->
                 val selected = idx == simCompIdx
                 Box(
                     modifier = Modifier
@@ -228,12 +245,14 @@ fun LiveSimulatorPanelCard(
                         .border(0.8.dp, if (selected) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.18f), RoundedCornerShape(50))
                         .clickable {
                             simCompIdx = idx
-                            simCustomRound = pair.second
+                            simCustomRound = preset.defaultRound
+                            simHomeIdx = ClubCatalog.indexOfTeam(preset.defaultHomeTeam, simHomeIdx)
+                            simAwayIdx = ClubCatalog.indexOfTeam(preset.defaultAwayTeam, simAwayIdx)
                         }
                         .padding(horizontal = 11.dp, vertical = 6.dp)
                 ) {
                     Text(
-                        text = "${pair.first} • ${pair.second}",
+                        text = "${preset.name} • ${preset.defaultRound}",
                         fontFamily = font,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         fontSize = 11.5.sp,
@@ -276,12 +295,13 @@ fun LiveSimulatorPanelCard(
 
         Spacer(Modifier.height(10.dp))
 
+        // 13 eventi completi + fasi di gara
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            SimActionChip("Avvia Partita", Color(0xFF0EA5E9), font) {
+            SimActionChip("▶ Calcio d'inizio", Color(0xFF0EA5E9), font) {
                 MatchSimulator.simulateKickoff(context, scope, simConfig)
             }
             SimActionChip("⚽ Gol Casa", Color(0xFF22C55E), font) {
@@ -290,31 +310,46 @@ fun LiveSimulatorPanelCard(
             SimActionChip("⚽ Gol Trasferta", Color(0xFF10B981), font) {
                 MatchSimulator.simulateGoalAway(context, scope, simConfig)
             }
+            SimActionChip("❌ Gol Annullato", Color(0xFFF97316), font) {
+                MatchSimulator.simulateVarDisallowed(context, scope, simConfig, selectedEventSide)
+            }
+            SimActionChip("🎯 Rigore Assegnato", Color(0xFFF59E0B), font) {
+                MatchSimulator.simulatePenaltyAwarded(context, scope, simConfig, selectedEventSide)
+            }
+            SimActionChip("⚽ Rigore Segnato", Color(0xFF16A34A), font) {
+                MatchSimulator.simulatePenaltyScored(context, scope, simConfig, selectedEventSide)
+            }
+            SimActionChip("🧤 Rigore Sbagliato", Color(0xFFFB7185), font) {
+                MatchSimulator.simulatePenaltyMissed(context, scope, simConfig, selectedEventSide)
+            }
             SimActionChip("🟨 Giallo", Color(0xFFEAB308), font) {
                 MatchSimulator.simulateYellowCard(context, scope, simConfig, selectedEventSide)
             }
-            SimActionChip("🟥 Rosso", Color(0xFFEF4444), font) {
+            SimActionChip("🟨🟥 Doppio Giallo", Color(0xFFDC2626), font) {
+                MatchSimulator.simulateDoubleYellow(context, scope, simConfig, selectedEventSide)
+            }
+            SimActionChip("🟥 Rosso Diretto", Color(0xFFEF4444), font) {
                 MatchSimulator.simulateRedCard(context, scope, simConfig, selectedEventSide)
             }
-            SimActionChip("🔄 Cambio", Color(0xFF38BDF8), font) {
-                MatchSimulator.simulateSubstitution(context, scope, simConfig, selectedEventSide)
-            }
-            SimActionChip("🟣 Controllo VAR", Color(0xFFA855F7), font) {
+            SimActionChip("🟣 Check VAR", Color(0xFFA855F7), font) {
                 MatchSimulator.simulateVarCheck(context, scope, simConfig, selectedEventSide)
-            }
-            SimActionChip("📺 VAR Annullato", Color(0xFFF97316), font) {
-                MatchSimulator.simulateVarDisallowed(context, scope, simConfig, selectedEventSide)
-            }
-            SimActionChip("🎯 Rigore", Color(0xFFF59E0B), font) {
-                MatchSimulator.simulatePenaltyAwarded(context, scope, simConfig, selectedEventSide)
             }
             SimActionChip("🩷 Rigore VAR", Color(0xFFEC4899), font) {
                 MatchSimulator.simulateVarPenalty(context, scope, simConfig, selectedEventSide)
             }
+            SimActionChip("🔄 Sostituzione", Color(0xFF38BDF8), font) {
+                MatchSimulator.simulateSubstitution(context, scope, simConfig, selectedEventSide)
+            }
+            SimActionChip("⏸ Fine 1° Tempo", Color(0xFF6366F1), font) {
+                MatchSimulator.simulateHalfTime(context, scope, simConfig)
+            }
+            SimActionChip("▶ Inizio 2° Tempo", Color(0xFF14B8A6), font) {
+                MatchSimulator.simulateSecondHalf(context, scope, simConfig)
+            }
             SimActionChip("+5 min", Color(0xFF8B5CF6), font) {
                 MatchSimulator.simulateAdvanceMinutes(context, scope, 5, simConfig)
             }
-            SimActionChip("Fine Partita", Color(0xFF64748B), font) {
+            SimActionChip("🏁 Fine Partita", Color(0xFF64748B), font) {
                 MatchSimulator.simulateFullTime(context, scope, simConfig)
             }
             SimActionChip("2ª Partita", Color(0xFFEC4899), font) {
