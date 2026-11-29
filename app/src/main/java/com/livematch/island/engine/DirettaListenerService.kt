@@ -271,7 +271,7 @@ class DirettaListenerService : NotificationListenerService() {
             .joinToString(" ")
         val outcomeSummary = when {
             lineupPairs.isNotEmpty() && deduplicatedUpdates.isEmpty() -> {
-                val scheduledLabel = lineupPairs.joinToString(", ") { "${it.first}-${it.second}" }
+                val scheduledLabel = lineupPairs.joinToString(", ") { "${it.first} vs ${it.second}" }
                 "Accodata da Formazioni ($scheduledLabel)$lineTrace"
             }
             parsedUpdates.isEmpty() -> {
@@ -359,7 +359,7 @@ class DirettaListenerService : NotificationListenerService() {
         if (anyChanged) {
             MatchIslandForegroundService.syncNow(
                 context = applicationContext,
-                forceFloat = !fromActiveScan && (anyAlertTriggered || anyCritical),
+                forceFloat = false,
                 isCriticalEvent = anyCritical || anyAlertTriggered || fromActiveScan,
                 forceNotify = anyAlertTriggered || anyCritical || fromActiveScan
             )

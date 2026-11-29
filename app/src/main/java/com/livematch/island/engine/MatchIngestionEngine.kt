@@ -335,11 +335,7 @@ object MatchIngestionEngine {
 
                 val autoSecondHalfFromHt = prevMatch?.period == MatchPeriod.HALF_TIME &&
                     topItem.minute == null &&
-                    (resolvedType == MatchEventType.GOAL ||
-                        resolvedType == MatchEventType.PENALTY_SCORED ||
-                        resolvedType == MatchEventType.SCORE_UPDATE ||
-                        resolvedType == MatchEventType.RED_CARD ||
-                        resolvedType == MatchEventType.DOUBLE_YELLOW)
+                    resolvedType != MatchEventType.HALFTIME
 
                 val resolvedMinute = when {
                     topItem.minute != null -> topItem.minute

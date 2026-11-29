@@ -22,7 +22,8 @@ data class EspnLiveScorer(
     val minuteSortValue: Int,
     val description: String,
     val isRedCard: Boolean = false,
-    val isYellowCard: Boolean = false
+    val isYellowCard: Boolean = false,
+    val isSubstitution: Boolean = false
 )
 
 data class EspnLiveMatchCandidate(
@@ -461,7 +462,14 @@ object LeagueStandingsRepository {
             val isGoal = d.optBoolean("scoringPlay", false)
             val isRed = d.optBoolean("redCard", false)
             val isYellow = !isRed && !isGoal && d.optBoolean("yellowCard", false)
-            if (!isGoal && !isRed && !isYellow) continue
+            val typeText = optNonNullString(d.optJSONObject("type"), "text").lowercase(Locale.ROOT)
+            val eventText = "${optNonNullString(d, "shortText")} ${optNonNullString(d, "text")}"
+            val isSubstitution = !isGoal && (
+                d.optBoolean("substitution", false) ||
+                    typeText.contains("sub") ||
+                    Regex("""\b(?:substitution|substituted|subbed)\b""", RegexOption.IGNORE_CASE).containsMatchIn(eventText)
+                )
+            if (!isGoal && !isRed && !isYellow && !isSubstitution) continue
 
             val teamId = d.optJSONObject("team")?.optString("id").orEmpty()
             val side = when (teamId) {
@@ -480,7 +488,11 @@ object LeagueStandingsRepository {
                 if (it.endsWith("'")) it else "$it'"
             }
 
-            val playerName = extractEspnDetailPlayerName(d).ifBlank {
+            val playerName = if (isSubstitution) {
+                extractEspnSubstitutionDescription(d)
+            } else {
+                extractEspnDetailPlayerName(d)
+            }.ifBlank {
                 if (isGoal) "Gol" else "Panchina"
             }
             val tags = buildString {
@@ -495,7 +507,8 @@ object LeagueStandingsRepository {
                     minuteSortValue = sortMin,
                     description = "$playerName$tags".trim(),
                     isRedCard = isRed && !isGoal,
-                    isYellowCard = isYellow
+                    isYellowCard = isYellow,
+                    isSubstitution = isSubstitution
                 )
             )
         }
@@ -552,6 +565,24 @@ object LeagueStandingsRepository {
         return ""
     }
 
+    private fun extractEspnSubstitutionDescription(d: JSONObject): String {
+        val names = ArrayList<String>()
+        for (key in listOf("athletesInvolved", "participants")) {
+            val involved = d.optJSONArray(key) ?: continue
+            for (i in 0 until involved.length()) {
+                extractAthleteNameFromObj(involved.optJSONObject(i))
+                    .takeIf { it.isNotBlank() && it !in names }
+                    ?.let(names::add)
+            }
+        }
+        if (names.isNotEmpty()) return names.joinToString(" ↔ ")
+
+        return optNonNullString(d, "shortText")
+            .ifBlank { optNonNullString(d, "text") }
+            .replace(Regex("""^\s*(?:substitution|subbed|substituted)\s*[:\-–]?\s*""", RegexOption.IGNORE_CASE), "")
+            .trim()
+    }
+
     internal fun parseEspnKeyEvents(
         keyEvents: org.json.JSONArray?,
         homeId: String,
@@ -565,7 +596,13 @@ object LeagueStandingsRepository {
             val isGoal = ev.optBoolean("scoringPlay", false) || typeText.contains("goal")
             val isRed = ev.optBoolean("redCard", false) || typeText.contains("red card")
             val isYellow = !isRed && !isGoal && (ev.optBoolean("yellowCard", false) || typeText.contains("yellow card"))
-            if (!isGoal && !isRed && !isYellow) continue
+            val eventText = "${optNonNullString(ev, "shortText")} ${optNonNullString(ev, "text")}"
+            val isSubstitution = !isGoal && (
+                ev.optBoolean("substitution", false) ||
+                    typeText.contains("sub") ||
+                    Regex("""\b(?:substitution|substituted|subbed)\b""", RegexOption.IGNORE_CASE).containsMatchIn(eventText)
+                )
+            if (!isGoal && !isRed && !isYellow && !isSubstitution) continue
 
             val teamId = optNonNullString(ev.optJSONObject("team"), "id")
             val side = when (teamId) {
@@ -583,7 +620,7 @@ object LeagueStandingsRepository {
             val displayMin = rawClock.ifBlank { "${sortMin}'" }.let {
                 if (it.endsWith("'")) it else "$it'"
             }
-            val playerName = extractEspnDetailPlayerName(ev).ifBlank {
+            val playerName = (if (isSubstitution) extractEspnSubstitutionDescription(ev) else extractEspnDetailPlayerName(ev)).ifBlank {
                 if (isGoal) "Gol" else "Panchina"
             }
             val tags = buildString {
@@ -597,7 +634,8 @@ object LeagueStandingsRepository {
                     minuteSortValue = sortMin,
                     description = "$playerName$tags".trim(),
                     isRedCard = isRed && !isGoal,
-                    isYellowCard = isYellow
+                    isYellowCard = isYellow,
+                    isSubstitution = isSubstitution
                 )
             )
         }

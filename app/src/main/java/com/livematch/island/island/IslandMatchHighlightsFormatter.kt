@@ -64,6 +64,10 @@ object IslandMatchHighlightsFormatter {
             MatchEventType.PENALTY_MISSED -> formatPenaltyMissedChip(min, ev.description)
             MatchEventType.YELLOW_CARD -> formatYellowChip(min, ev.description)
             MatchEventType.RED_CARD, MatchEventType.DOUBLE_YELLOW -> formatRedChip(min, ev.description)
+            MatchEventType.SUBSTITUTION ->
+                listOf("🔄", min, cleanPlayerLabel(ev.description, fallback = "Sostituzione"))
+                    .filter { it.isNotBlank() }
+                    .joinToString(" ")
             MatchEventType.PENALTY_AWARDED, MatchEventType.VAR_PENALTY -> {
                 listOf("🎯", min, "Rigore").filter { it.isNotBlank() }.joinToString(" ")
             }

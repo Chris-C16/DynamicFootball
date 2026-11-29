@@ -43,10 +43,10 @@ class TeamIdentityHelperAndSchedulerTest {
     fun `PendingKickoffScheduler arms kickoff+60s only inside 2h window and deduplicates cleanly`() {
         val now = 1_000_000_000L
 
-        // 45 mins to kickoff -> delay = 45m + 60s
+        // 45 mins to kickoff -> first check starts 1 minute before kickoff
         val kickoffIn45m = now + 45 * 60_000L
         assertEquals(
-            46 * 60_000L,
+            44 * 60_000L,
             PendingKickoffScheduler.computeScheduleDelayMs(kickoffIn45m, now)
         )
 
@@ -57,7 +57,7 @@ class TeamIdentityHelperAndSchedulerTest {
         // Already kicked off 2 mins ago -> triggers soon (>= MIN_ALARM_DELAY_MS)
         val kickoff2mAgo = now - 2 * 60_000L
         assertEquals(
-            PendingKickoffScheduler.MIN_ALARM_DELAY_MS,
+            30_000L,
             PendingKickoffScheduler.computeScheduleDelayMs(kickoff2mAgo, now)
         )
 

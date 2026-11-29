@@ -123,11 +123,7 @@ object MatchStateRepository {
                 parsed.minute == null &&
                 parsed.period != MatchPeriod.FULL_TIME &&
                 parsed.period != MatchPeriod.HALF_TIME &&
-                (parsed.eventType == MatchEventType.GOAL ||
-                    parsed.eventType == MatchEventType.PENALTY_SCORED ||
-                    parsed.eventType == MatchEventType.SCORE_UPDATE ||
-                    parsed.eventType == MatchEventType.RED_CARD ||
-                    parsed.eventType == MatchEventType.DOUBLE_YELLOW)
+                parsed.eventType != MatchEventType.HALFTIME
             val resolvedPeriod = when {
                 autoSecondHalfFromHt -> MatchPeriod.SECOND_HALF
                 else -> parsed.period ?: existing?.period ?: MatchPeriod.FIRST_HALF
@@ -912,7 +908,11 @@ object MatchStateRepository {
             } else null
             val newYellowEvent = mergedTimeline.firstOrNull { event ->
                 event.type == MatchEventType.YELLOW_CARD &&
-                    current.timeline.none { existingEvent -> existingEvent.id == event.id }
+                    current.timeline.none { existingEvent -> isSameEspnEvent(existingEvent, event) }
+            }
+            val newSubstitutionEvent = mergedTimeline.firstOrNull { event ->
+                event.type == MatchEventType.SUBSTITUTION &&
+                    current.timeline.none { existingEvent -> isSameEspnEvent(existingEvent, event) }
             }
 
             val newAlert: PillEventAlert? = when {
@@ -922,6 +922,7 @@ object MatchStateRepository {
                 scoreDecreased -> buildPillEventAlert(MatchEventType.VAR_DISALLOWED, EventSide.NEUTRAL, current.homeColorHex, current.awayColorHex, 0, goalHighlightDurationMs, nowMs)
                 newRedEvent != null -> buildPillEventAlert(MatchEventType.RED_CARD, newRedEvent.side, current.homeColorHex, current.awayColorHex, 0, goalHighlightDurationMs, nowMs)
                 newYellowEvent != null -> buildPillEventAlert(MatchEventType.YELLOW_CARD, newYellowEvent.side, current.homeColorHex, current.awayColorHex, 0, goalHighlightDurationMs, nowMs)
+                newSubstitutionEvent != null -> buildPillEventAlert(MatchEventType.SUBSTITUTION, newSubstitutionEvent.side, current.homeColorHex, current.awayColorHex, 0, goalHighlightDurationMs, nowMs)
                 else -> current.activePillAlert?.takeIf { it.isActive(nowMs) }
             }
 
@@ -1058,6 +1059,7 @@ object MatchStateRepository {
         val incoming = ArrayList<MatchEvent>(candidate.events.size + 1)
         for (ev in candidate.events.sortedBy { it.minuteSortValue }) {
             val evType = when {
+                ev.isSubstitution -> MatchEventType.SUBSTITUTION
                 ev.isRedCard -> MatchEventType.RED_CARD
                 ev.isYellowCard -> MatchEventType.YELLOW_CARD
                 else -> MatchEventType.GOAL
@@ -1067,7 +1069,7 @@ object MatchStateRepository {
             }
             incoming.add(
                 EventMerger.newEvent(
-                    id = "${candidate.espnEventId}_${ev.side.name}_${evType.name}_${ev.minuteDisplay}",
+                    id = "${candidate.espnEventId}_${ev.side.name}_${evType.name}_${ev.minuteSortValue}_${stableEventName(rawDesc)}",
                     type = evType,
                     side = ev.side,
                     minuteDisplay = ev.minuteDisplay,
@@ -1090,6 +1092,19 @@ object MatchStateRepository {
         }
         return EventMerger.mergeEvents(existing.timeline, incoming, MAX_TIMELINE_EVENTS)
     }
+
+    private fun isSameEspnEvent(first: MatchEvent, second: MatchEvent): Boolean {
+        if (first.type != second.type || first.side != second.side) return false
+        val firstMinute = EventMerger.parseMinuteSort(first.minuteDisplay)
+        val secondMinute = EventMerger.parseMinuteSort(second.minuteDisplay)
+        if (firstMinute != secondMinute) return false
+        val firstName = stableEventName(first.description)
+        val secondName = stableEventName(second.description)
+        return firstName.isNotBlank() && firstName == secondName
+    }
+
+    private fun stableEventName(description: String): String =
+        description.lowercase().replace(Regex("""[^a-z0-9]+"""), " ").trim()
 
     fun clearGoalHighlight(matchId: String) {
         synchronized(lock) {

@@ -837,6 +837,17 @@ class DirettaNotificationParserTest {
             )
         )
         assertEquals(listOf("Frosinone" to "Parma", "Guidonia" to "Campobasso"), groupedPairs)
+    }
+
+    @Test
+    fun `recognizes Flashscore substitutions including favorite star markers`() {
+        val subOn = LineClassifier.classify("74' Subentrato ★ Araujo R.")
+        assertTrue(subOn is ClassifiedLine.EventLine)
+        assertEquals(MatchEventType.SUBSTITUTION, (subOn as ClassifiedLine.EventLine).eventType)
+
+        val subOff = LineClassifier.classify("84' Sostituito ★ Gordon A.")
+        assertTrue(subOff is ClassifiedLine.EventLine)
+        assertEquals(MatchEventType.SUBSTITUTION, (subOff as ClassifiedLine.EventLine).eventType)
 
         val yellow = DirettaNotificationParser.parseNotification(
             title = "Inter 1 - 0 Milan",

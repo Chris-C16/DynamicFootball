@@ -163,6 +163,15 @@ object EventMerger {
         val incMin = parseMinuteSort(inc.minuteDisplay)
         val incSig = parseNameSignature(inc.description)
 
+        if (inc.type == MatchEventType.SUBSTITUTION) {
+            return current.indexOfFirst { ex ->
+                if (ex.type != MatchEventType.SUBSTITUTION || ex.side != inc.side) return@indexOfFirst false
+                val exMin = parseMinuteSort(ex.minuteDisplay)
+                if (exMin != incMin) return@indexOfFirst false
+                normalizeEventDescription(ex.description) == normalizeEventDescription(inc.description)
+            }
+        }
+
         // Phase / Fulltime singletons deduplicate per type
         if (inc.type == MatchEventType.FULLTIME ||
             inc.type == MatchEventType.HALFTIME ||
@@ -278,6 +287,12 @@ object EventMerger {
         val added = m.groupValues[2].toIntOrNull() ?: 0
         return base + added
     }
+
+    private fun normalizeEventDescription(description: String): String =
+        Normalizer.normalize(description.lowercase(Locale.ROOT), Normalizer.Form.NFD)
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .replace(Regex("[^a-z0-9]+"), " ")
+            .trim()
 
     fun newEvent(
         type: MatchEventType,

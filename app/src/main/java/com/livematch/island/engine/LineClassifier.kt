@@ -178,7 +178,12 @@ object LineClassifier {
         val isDoubleYellow = containsAny(lower, "doppio giallo", "secondo giallo", "2° giallo", "second yellow", "two yellow")
         val hasStarMarker = line.contains("★") || line.contains("⭐")
 
-        if (isRating || (hasStarMarker && !hasGoalKeyword && !isFullTime && !isRedCard && !isDoubleYellow)) {
+        val isSubstitutionForRating = line.contains("🔄") || containsAny(
+            lower,
+            "sostituzione", "sostituito", "sostituita", "subentrato", "subentrata",
+            "cambio", "substitution", "substituted", "subbed"
+        )
+        if (isRating || (hasStarMarker && !hasGoalKeyword && !isFullTime && !isRedCard && !isDoubleYellow && !isSubstitutionForRating)) {
             val embeddedFt = if (isRating && isFullTime) {
                 ClassifiedLine.PhaseLine(
                     rawText = line,
@@ -260,7 +265,8 @@ object LineClassifier {
 
         val isSubstitution = line.contains("🔄") || containsAny(
             lower,
-            "sostituzione", "sostituito", "entra in campo", "esce dal campo",
+            "sostituzione", "sostituito", "sostituita", "subentrato", "subentrata",
+            "entra in campo", "esce dal campo",
             "cambio", "substitution", "substituted", "subbed", "entra ", "esce ", "sub:"
         )
 

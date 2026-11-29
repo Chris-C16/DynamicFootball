@@ -288,7 +288,7 @@ class MatchStateRepositoryTest {
             existingMatches = MatchStateRepository.getSnapshotMatches()
         ).first()
         val res = MatchStateRepository.ingestParsedUpdate(lateYellow, nowMs = t0 + 46L * 60_000L)
-        assertEquals("45+2'", res.match.timeline.first().minuteDisplay)
+        assertEquals("45+1'", res.match.timeline.first().minuteDisplay)
     }
 
     @Test
@@ -335,7 +335,7 @@ class MatchStateRepositoryTest {
         assertEquals("#FACC15", yellowRes.match.activeAlertAt(t0 + 1500L)?.colorHex)
         assertEquals(MatchEventType.YELLOW_CARD, yellowRes.match.activeAlertAt(t0 + 1500L)?.type)
         assertEquals(t0 + 1000L + 4000L, yellowRes.match.activeAlertAt(t0 + 1500L)?.expiresAtMs)
-        assertTrue(MatchIslandPayloadBuilder.buildPayload(yellowRes.match, t0 + 1500L, false).enableFloat)
+        assertFalse(MatchIslandPayloadBuilder.buildPayload(yellowRes.match, t0 + 1500L, false).enableFloat)
 
         val red = DirettaNotificationParser.parseNotification(
             title = "Inter 0 - 0 Milan",
@@ -447,7 +447,7 @@ class MatchStateRepositoryTest {
         assertEquals(EventSide.AWAY, cardAlert.side)
         assertEquals("GIALLO", cardAlert.label)
         assertEquals(t0 + 1000L + 4000L, cardAlert.expiresAtMs)
-        assertTrue(MatchIslandPayloadBuilder.buildPayload(MatchStateRepository.getActiveMatch()!!, t0 + 1500L, false).enableFloat)
+        assertFalse(MatchIslandPayloadBuilder.buildPayload(MatchStateRepository.getActiveMatch()!!, t0 + 1500L, false).enableFloat)
 
         val secondYellow = withYellow.copy(
             events = withYellow.events + EspnLiveScorer(EventSide.HOME, "22'", 22, "Other", isYellowCard = true)
@@ -456,6 +456,65 @@ class MatchStateRepositoryTest {
         val secondAlert = MatchStateRepository.getActiveMatch()!!.activeAlertAt(t0 + 2500L)!!
         assertEquals(MatchEventType.YELLOW_CARD, secondAlert.type)
         assertTrue(secondAlert.alertId != cardAlert.alertId)
+    }
+
+    @Test
+    fun `ESPN polling imports and deduplicates substitutions while showing compact alert`() {
+        val t0 = 16_600_000L
+        val candidate = EspnLiveMatchCandidate(
+            espnEventId = "sub_poll_1",
+            leagueCode = "eng.1",
+            competitionName = "Premier League",
+            matchdayOrRound = "Giornata 12",
+            competitionAccentHex = "#8B5CF6",
+            homeTeam = "Everton",
+            awayTeam = "Liverpool",
+            homeScore = 0,
+            awayScore = 0,
+            minuteDisplay = "72'",
+            minute = 72,
+            addedMinute = 0,
+            period = MatchPeriod.SECOND_HALF,
+            homeRank = null,
+            awayRank = null,
+            isKnockout = false,
+            homeLogoUrl = null,
+            awayLogoUrl = null,
+            homeColorHex = "#003399",
+            awayColorHex = "#C8102E",
+            events = listOf(
+                EspnLiveScorer(
+                    side = EventSide.HOME,
+                    minuteDisplay = "72'",
+                    minuteSortValue = 72,
+                    description = "Beto for Calvert-Lewin",
+                    isSubstitution = true
+                )
+            )
+        )
+        val attached = MatchStateRepository.ingestEspnLiveCandidate(candidate, nowMs = t0)
+
+        assertTrue(MatchStateRepository.applyEspnPollUpdate(attached.id, candidate, nowMs = t0 + 1000L))
+        val match = MatchStateRepository.getActiveMatch()!!
+        assertEquals(1, match.timeline.count { it.type == MatchEventType.SUBSTITUTION })
+        assertEquals(MatchEventType.SUBSTITUTION, match.activeAlertAt(t0 + 1500L)?.type)
+        assertEquals("CAMBIO", match.activeAlertAt(t0 + 1500L)?.label)
+        assertFalse(MatchIslandPayloadBuilder.buildPayload(match, t0 + 1500L, false).enableFloat)
+
+        assertFalse(MatchStateRepository.applyEspnPollUpdate(attached.id, candidate, nowMs = t0 + 2000L))
+        assertEquals(1, MatchStateRepository.getActiveMatch()!!.timeline.count { it.type == MatchEventType.SUBSTITUTION })
+
+        val secondSub = candidate.copy(
+            events = candidate.events + EspnLiveScorer(
+                side = EventSide.HOME,
+                minuteDisplay = "72'",
+                minuteSortValue = 72,
+                description = "Iwobi for Harrison",
+                isSubstitution = true
+            )
+        )
+        assertTrue(MatchStateRepository.applyEspnPollUpdate(attached.id, secondSub, nowMs = t0 + 3000L))
+        assertEquals(2, MatchStateRepository.getActiveMatch()!!.timeline.count { it.type == MatchEventType.SUBSTITUTION })
     }
 
     @Test
@@ -758,11 +817,11 @@ class MatchStateRepositoryTest {
             text = "⚽ 61' Gol! 0 - [2] A. Perez"
         ).first()
         MatchStateRepository.ingestParsedUpdate(secondHalfInit, nowMs = t0)
-        // Advance clock to 69' (8 minutes later -> liveClock is 69')
+        // Advance clock conservatively to 68' (8 minutes later with 38s boundary offset)
         val at69Ms = t0 + 8 * 60_000L
-        assertEquals("69'", MatchClock.computeDisplay(MatchStateRepository.getActiveMatch()!!, at69Ms).label)
+        assertEquals("68'", MatchClock.computeDisplay(MatchStateRepository.getActiveMatch()!!, at69Ms).label)
 
-        // Stacked notification arrives at 69': top line has NO minute (1-2), second line echoes 61' Perez A.
+        // Stacked notification arrives at 68': top line has NO minute (1-2), second line echoes 61' Perez A.
         val stackedUpdates = DirettaNotificationParser.parseNotification(
             title = "Real Madrid - Alavés 1 - 2",
             bigText = """
@@ -781,10 +840,10 @@ class MatchStateRepositoryTest {
         val updated = MatchStateRepository.getActiveMatch()!!
         assertEquals(1, updated.homeScore)
         assertEquals(2, updated.awayScore)
-        // Monotonic clock stays at 69' (NEVER drops back to 61')
-        assertEquals("69'", MatchClock.computeDisplay(updated, at69Ms).label)
+        // Monotonic clock stays at 68' (NEVER drops back to 61')
+        assertEquals("68'", MatchClock.computeDisplay(updated, at69Ms).label)
 
-        // Even if an explicit 61' event arrived as non-timelineOnly, monotonic guard preserves >= 69'
+        // Even if an explicit 61' event arrived as non-timelineOnly, monotonic guard preserves >= 68'
         val lateOldMinuteEvent = DirettaNotificationParser.parseNotification(
             title = "Real Madrid - Alavés 1 - 2",
             text = "🟨 61' Cartellino giallo Valverde (Real Madrid)",
@@ -792,7 +851,7 @@ class MatchStateRepositoryTest {
         ).first()
         MatchStateRepository.ingestParsedUpdate(lateOldMinuteEvent, nowMs = at69Ms + 1000L)
         val afterOldCard = MatchStateRepository.getActiveMatch()!!
-        assertEquals("69'", MatchClock.computeDisplay(afterOldCard, at69Ms + 1000L).label)
+        assertEquals("68'", MatchClock.computeDisplay(afterOldCard, at69Ms + 1000L).label)
 
         // 61' A. Perez + 61' Perez A. fused cleanly into 1 single AWAY goal (never 2!)
         val awayGoals = afterOldCard.timeline.filter { it.type == MatchEventType.GOAL && it.side == EventSide.AWAY }
@@ -853,6 +912,46 @@ class MatchStateRepositoryTest {
         assertFalse(homeCard.description.contains("Ammonito", ignoreCase = true))
         val benchCard = merged.first { it.type == MatchEventType.YELLOW_CARD && it.side == EventSide.AWAY }
         assertEquals("Panchina", benchCard.description)
+    }
+
+    @Test
+    fun `ESPN polling transitions half-time to second-half promptly`() {
+        val t0 = 31_000_000L
+        val ht = EspnLiveMatchCandidate(
+            espnEventId = "ht_poll",
+            leagueCode = "eng.1",
+            competitionName = "Premier League",
+            matchdayOrRound = "Giornata 12",
+            competitionAccentHex = "#38BDF8",
+            homeTeam = "Everton",
+            awayTeam = "Liverpool",
+            homeScore = 0,
+            awayScore = 0,
+            minuteDisplay = "HT",
+            minute = 45,
+            addedMinute = 0,
+            period = MatchPeriod.HALF_TIME,
+            homeRank = null,
+            awayRank = null,
+            isKnockout = false,
+            homeLogoUrl = null,
+            awayLogoUrl = null,
+            homeColorHex = "#003399",
+            awayColorHex = "#C8102E",
+            events = emptyList(),
+            competitionLogoUrl = null
+        )
+        val ingested = MatchStateRepository.ingestEspnLiveCandidate(ht, nowMs = t0)
+        assertEquals(MatchPeriod.HALF_TIME, ingested.period)
+
+        val secondHalf = ht.copy(
+            minuteDisplay = "46'",
+            minute = 46,
+            period = MatchPeriod.SECOND_HALF
+        )
+        assertTrue(MatchStateRepository.applyEspnPollUpdate(ingested.id, secondHalf, nowMs = t0 + 13 * 60_000L))
+        assertEquals(MatchPeriod.SECOND_HALF, MatchStateRepository.getActiveMatch()?.period)
+        assertEquals(46, MatchStateRepository.getActiveMatch()?.anchorMinute)
     }
 
     @Test

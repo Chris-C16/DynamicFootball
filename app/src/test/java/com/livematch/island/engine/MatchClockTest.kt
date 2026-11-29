@@ -37,9 +37,9 @@ class MatchClockTest {
         val m = baseMatch(MatchPeriod.FIRST_HALF, anchorMinute = 1, anchorTimestampMs = t0)
 
         assertEquals("1'", MatchClock.computeDisplay(m, t0).label)
-        assertEquals("25'", MatchClock.computeDisplay(m, t0 + 24 * 60_000L).label)
-        assertEquals("45'", MatchClock.computeDisplay(m, t0 + 44 * 60_000L).label)
-        assertEquals("45+2'", MatchClock.computeDisplay(m, t0 + 46 * 60_000L).label)
+        assertEquals("24'", MatchClock.computeDisplay(m, t0 + 24 * 60_000L).label)
+        assertEquals("44'", MatchClock.computeDisplay(m, t0 + 44 * 60_000L).label)
+        assertEquals("45+1'", MatchClock.computeDisplay(m, t0 + 46 * 60_000L).label)
         assertTrue(MatchClock.computeDisplay(m, t0).isTicking)
     }
 
@@ -53,15 +53,15 @@ class MatchClockTest {
 
         val secondHalf = baseMatch(MatchPeriod.SECOND_HALF, anchorMinute = 46, anchorTimestampMs = t0 + 15 * 60_000L)
         assertEquals("46'", MatchClock.computeDisplay(secondHalf, t0 + 15 * 60_000L).label)
-        assertEquals("74'", MatchClock.computeDisplay(secondHalf, t0 + 43 * 60_000L).label)
-        assertEquals("90+3'", MatchClock.computeDisplay(secondHalf, t0 + 62 * 60_000L).label)
+        assertEquals("73'", MatchClock.computeDisplay(secondHalf, t0 + 43 * 60_000L).label)
+        assertEquals("90+2'", MatchClock.computeDisplay(secondHalf, t0 + 62 * 60_000L).label)
     }
 
     @Test
     fun `handles extra time, penalties, and full-time stops`() {
         val t0 = 3_000_000L
         val et = baseMatch(MatchPeriod.EXTRA_TIME, anchorMinute = 91, anchorTimestampMs = t0)
-        assertEquals("105'", MatchClock.computeDisplay(et, t0 + 14 * 60_000L).label)
+        assertEquals("104'", MatchClock.computeDisplay(et, t0 + 14 * 60_000L).label)
 
         val pen = baseMatch(MatchPeriod.PENALTIES, anchorMinute = 120, anchorTimestampMs = t0)
         val penDisplay = MatchClock.computeDisplay(pen, t0)
@@ -127,5 +127,14 @@ class MatchClockTest {
         assertEquals("90+1'", MatchClock.formatMinuteLabel(91, 0, MatchPeriod.SECOND_HALF))
         assertEquals("90+4'", MatchClock.formatMinuteLabel(94, 0, MatchPeriod.SECOND_HALF))
         assertEquals("45+2'", MatchClock.formatMinuteLabel(47, 0, MatchPeriod.FIRST_HALF))
+    }
+
+    @Test
+    fun `conservative anchor offset prevents a minute from changing 38 seconds early`() {
+        val t0 = 6_000_000L
+        val m = baseMatch(MatchPeriod.SECOND_HALF, anchorMinute = 72, anchorTimestampMs = t0)
+
+        assertEquals("72'", MatchClock.computeDisplay(m, t0 + 60_000L).label)
+        assertEquals("73'", MatchClock.computeDisplay(m, t0 + 98_000L).label)
     }
 }

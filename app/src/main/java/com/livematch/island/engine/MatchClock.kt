@@ -17,6 +17,7 @@ object MatchClock {
     const val MAX_LOCAL_FIRST_HALF_ADDED = 5
     const val MAX_LOCAL_SECOND_HALF_ADDED = 7
     const val MAX_LOCAL_EXTRA_TIME_ADDED = 4
+    const val CONSERVATIVE_ANCHOR_OFFSET_MS = 38_000L
 
     fun computeDisplay(match: LiveMatch, nowMs: Long): ClockDisplay {
         if (!match.hasExplicitMinute && match.anchorMinute <= 0 &&
@@ -67,7 +68,7 @@ object MatchClock {
                 isTicking = false
             )
             MatchPeriod.FIRST_HALF -> {
-                val elapsedMin = ((nowMs - match.anchorTimestampMs).coerceAtLeast(0L) / 60_000L).toInt()
+                val elapsedMin = ((nowMs - match.anchorTimestampMs - CONSERVATIVE_ANCHOR_OFFSET_MS).coerceAtLeast(0L) / 60_000L).toInt()
                 val rawAddedAnchor = when {
                     match.anchorAddedMinute > 0 -> match.anchorAddedMinute
                     match.anchorMinute > 45 -> match.anchorMinute - 45
@@ -112,7 +113,7 @@ object MatchClock {
                 }
             }
             MatchPeriod.SECOND_HALF -> {
-                val elapsedMin = ((nowMs - match.anchorTimestampMs).coerceAtLeast(0L) / 60_000L).toInt()
+                val elapsedMin = ((nowMs - match.anchorTimestampMs - CONSERVATIVE_ANCHOR_OFFSET_MS).coerceAtLeast(0L) / 60_000L).toInt()
                 val rawAddedAnchor = when {
                     match.anchorAddedMinute > 0 -> match.anchorAddedMinute
                     match.anchorMinute > 90 -> match.anchorMinute - 90
@@ -157,7 +158,7 @@ object MatchClock {
                 }
             }
             MatchPeriod.EXTRA_TIME -> {
-                val elapsedMin = ((nowMs - match.anchorTimestampMs).coerceAtLeast(0L) / 60_000L).toInt()
+                val elapsedMin = ((nowMs - match.anchorTimestampMs - CONSERVATIVE_ANCHOR_OFFSET_MS).coerceAtLeast(0L) / 60_000L).toInt()
                 val baseMin = match.anchorMinute.coerceIn(91, 120)
                 if (match.anchorAddedMinute > 0) {
                     val baseBoundary = if (baseMin <= 105) 105 else 120

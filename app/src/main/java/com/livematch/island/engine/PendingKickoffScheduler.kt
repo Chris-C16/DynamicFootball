@@ -36,8 +36,8 @@ object PendingKickoffScheduler {
     const val EXTRA_LEAGUE_SLUG = "extra_league_slug"
     const val EXTRA_MATCH_KEY = "extra_match_key"
     const val EXTRA_ATTEMPT = "extra_attempt"
-    private const val MAX_RETRY_ATTEMPTS = 5
-    private const val RETRY_DELAY_MS = 90_000L
+    private const val MAX_RETRY_ATTEMPTS = 24
+    private const val RETRY_DELAY_MS = 30_000L
 
     private val scheduledAlarms = ConcurrentHashMap<String, Long>()
     private val inFlightLookups = ConcurrentHashMap.newKeySet<String>()
@@ -57,10 +57,16 @@ object PendingKickoffScheduler {
      */
     fun computeScheduleDelayMs(kickoffAtMs: Long, nowMs: Long): Long? {
         val delta = kickoffAtMs - nowMs
-        if (delta > MAX_LOOKAHEAD_MS || delta < -KICKOFF_OFFSET_MS * 15L) {
+        if (delta > MAX_LOOKAHEAD_MS || delta < -KICKOFF_OFFSET_MS * 10L) {
             return null
         }
-        val targetMs = kickoffAtMs + KICKOFF_OFFSET_MS
+        val windowStart = kickoffAtMs - KICKOFF_OFFSET_MS
+        val windowEnd = kickoffAtMs + KICKOFF_OFFSET_MS * 10L
+        val targetMs = when {
+            nowMs < windowStart -> windowStart
+            nowMs <= windowEnd -> nowMs + RETRY_DELAY_MS
+            else -> return null
+        }
         return (targetMs - nowMs).coerceAtLeast(MIN_ALARM_DELAY_MS)
     }
 

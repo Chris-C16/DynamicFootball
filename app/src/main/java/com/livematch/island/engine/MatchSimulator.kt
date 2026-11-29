@@ -520,7 +520,7 @@ object MatchSimulator {
         MatchStateRepository.advanceMatchClockForSimulation(current.id, deltaMinutes)
         MatchIslandForegroundService.syncNow(
             context = appCtx,
-            forceFloat = true,
+            forceFloat = false,
             isCriticalEvent = true,
             forceNotify = true
         )
@@ -626,7 +626,7 @@ object MatchSimulator {
         // Instant start (< 50ms) with cached/vector crests & league icon before any background download
         MatchIslandForegroundService.syncNow(
             context = appCtx,
-            forceFloat = anyAlert || anyCritical,
+            forceFloat = false,
             isCriticalEvent = anyCritical || anyAlert,
             forceNotify = true
         )

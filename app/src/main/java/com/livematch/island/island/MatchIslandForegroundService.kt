@@ -114,13 +114,6 @@ class MatchIslandForegroundService : Service() {
             val eventId = active.scoreboardEventId?.takeIf { it.isNotBlank() } ?: return
             if (active.period == MatchPeriod.FULL_TIME) return
             val now = System.currentTimeMillis()
-            val clock = MatchClock.computeDisplay(active, now)
-            val nearCriticalEnd = (active.period == MatchPeriod.FIRST_HALF && clock.minute >= 44) ||
-                clock.minute >= 89
-            if (!isScreenInteractive() && !nearCriticalEnd) {
-                return
-            }
-
             scoreboardPollJob?.cancel()
             scoreboardPollJob = serviceScope.launch(Dispatchers.IO) {
                 val updatedCandidate = LiveScoreboardClient.fetchSingleEventUpdate(active.scoreboardLeagueSlug, eventId)
@@ -435,7 +428,11 @@ class MatchIslandForegroundService : Service() {
         val nearCriticalEnd = (match.period == MatchPeriod.FIRST_HALF && clock.minute >= 44) ||
             clock.minute >= 89
         val delayMs = when {
-            isScreenInteractive() -> 35_000L
+            match.period == MatchPeriod.HALF_TIME &&
+                (nowMs - match.anchorTimestampMs).coerceAtLeast(0L) >= 13L * 60_000L -> 25_000L
+            match.period == MatchPeriod.FIRST_HALF ||
+                match.period == MatchPeriod.SECOND_HALF ||
+                match.period == MatchPeriod.EXTRA_TIME -> 20_000L
             nearCriticalEnd -> 60_000L
             else -> return
         }

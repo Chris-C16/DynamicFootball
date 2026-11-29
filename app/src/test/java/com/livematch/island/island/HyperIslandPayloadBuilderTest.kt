@@ -116,21 +116,22 @@ class HyperIslandPayloadBuilderTest {
     }
 
     @Test
-    fun `keeps goal highlight inside collapsed pill without forcing external banner popup`() {
+    fun `keeps event highlight compact without enabling automatic float`() {
         val now = 1_000_000L
         val match = sampleMatch(now, highlightSide = EventSide.AWAY, highlightUntilMs = now + 6000L)
         val result = MatchIslandPayloadBuilder.buildPayload(
             match = match,
             nowMs = now + 1000L,
             rightSideNoCrestFallback = false,
-            enableFloat = false,
+            enableFloat = true,
             totalMatchCount = 2,
             pillDisplayMode = PillDisplayMode.CRESTS_AND_SCORE
         )
 
         val root = JSONObject(result.jsonString)
         val paramV2 = root.getJSONObject("param_v2")
-        assertTrue(paramV2.getBoolean("enableFloat"))
+        assertFalse(paramV2.getBoolean("enableFloat"))
+        assertFalse(result.enableFloat)
         assertFalse(paramV2.getBoolean("islandFirstFloat"))
 
         val paramIsland = paramV2.getJSONObject("param_island")
@@ -298,11 +299,11 @@ class HyperIslandPayloadBuilderTest {
                 enableFloat = false,
                 pillDisplayMode = PillDisplayMode.CRESTS_AND_SCORE
             )
-            assertTrue(activePayload.enableFloat)
+            assertFalse(activePayload.enableFloat)
             assertTrue(activePayload.dedupKey.contains(alert.alertId.toString()))
 
             val paramV2 = JSONObject(activePayload.jsonString).getJSONObject("param_v2")
-            assertTrue("enableFloat should be true during ${spec.type} (${spec.side})", paramV2.getBoolean("enableFloat"))
+            assertFalse("enableFloat must stay false during ${spec.type} (${spec.side})", paramV2.getBoolean("enableFloat"))
             assertFalse("islandFirstFloat must stay false for ${spec.type}", paramV2.getBoolean("islandFirstFloat"))
 
             val paramIsland = paramV2.getJSONObject("param_island")
@@ -396,6 +397,27 @@ class HyperIslandPayloadBuilderTest {
         )
         assertNotEquals(payload1.dedupKey, payload2.dedupKey)
         assertNotEquals(payload2.dedupKey, payload3.dedupKey)
+    }
+
+    @Test
+    fun `includes substitution player and minute in expanded team event highlights`() {
+        val now = 5_000_000L
+        val match = sampleMatch(now).copy(
+            timeline = listOf(
+                MatchEvent(
+                    id = "sub_1",
+                    type = MatchEventType.SUBSTITUTION,
+                    side = EventSide.HOME,
+                    minuteDisplay = "72'",
+                    description = "Beto for Calvert-Lewin",
+                    timestampMs = now
+                )
+            )
+        )
+
+        val highlights = IslandMatchHighlightsFormatter.formatTeamHighlights(match)
+
+        assertTrue(highlights.homeText.contains("🔄 72' Beto for Calvert-Lewin"))
     }
 
     @Test

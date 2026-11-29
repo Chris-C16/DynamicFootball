@@ -292,7 +292,7 @@ object MatchIslandPayloadBuilder {
 
         // Mai aprire banner esterni full card: effetti e testo restano dentro la mini-pillola attorno alla fotocamera
         val islandFirstFloat = false
-        val floatActive = enableFloat || activeAlert != null
+        val floatActive = false
 
         val highlightColorHex = activeAlert?.colorHex ?: when {
             match.lastGoalSide == EventSide.AWAY -> match.awayColorHex

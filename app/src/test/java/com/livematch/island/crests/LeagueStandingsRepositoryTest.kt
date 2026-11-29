@@ -177,6 +177,15 @@ class LeagueStandingsRepositoryTest {
                           "yellowCard": true,
                           "team": { "id": "103" },
                           "clock": { "value": 2460.0, "displayValue": "41'" }
+                        },
+                        {
+                          "type": { "text": "Substitution" },
+                          "team": { "id": "110" },
+                          "clock": { "value": 2520.0, "displayValue": "42'" },
+                          "athletesInvolved": [
+                            { "shortName": "Beto" },
+                            { "shortName": "Calvert-Lewin" }
+                          ]
                         }
                       ]
                     }
@@ -217,11 +226,13 @@ class LeagueStandingsRepositoryTest {
         val interMilan = live.first()
         assertEquals("INT", interMilan.homeAbbreviation)
         assertEquals("MIL", interMilan.awayAbbreviation)
-        assertEquals(3, interMilan.events.size)
+        assertEquals(4, interMilan.events.size)
         assertEquals("Nicolo Barella", interMilan.events[0].description)
         assertEquals("F. Tomori", interMilan.events[1].description)
         assertEquals("Panchina", interMilan.events[2].description)
         assertFalse(interMilan.events[2].description.contains("Ammonito", ignoreCase = true))
+        assertTrue(interMilan.events[3].isSubstitution)
+        assertEquals("Beto ↔ Calvert-Lewin", interMilan.events[3].description)
 
         val schedules = LeagueStandingsRepository.parseScheduledMatchesFromScoreboardJson(scoreboardWithCardsAndPre)
         assertEquals(2, schedules.size)
